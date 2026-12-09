@@ -108,6 +108,69 @@ def _cmd_fix(args: argparse.Namespace) -> int:
     return 0 if not result.findings else 1
 
 
+def _cmd_corpus_generate(args: argparse.Namespace) -> int:
+    from .corpus.generate import generate
+
+    generate(args.scenarios, args.out, n_repos=args.n, n_heldout_package_repos=args.heldout_package_repos, seed=args.seed)
+    print(f"corpus written to {args.out}")
+    return 0
+
+
+def _cmd_corpus_lockfiles(args: argparse.Namespace) -> int:
+    from .corpus.generate import make_lockfiles
+
+    failed = make_lockfiles(args.corpus)
+    print(f"lockfile failures: {failed or 'none'}")
+    return 1 if failed else 0
+
+
+def _cmd_corpus_snapshot(args: argparse.Namespace) -> int:
+    from .corpus.snapshot import build_snapshot
+
+    build_snapshot(args.corpus, args.out, UrllibTransport(), args.cache_dir)
+    print(f"snapshot written to {args.out}")
+    return 0
+
+
+def _cmd_corpus_eval_reach(args: argparse.Namespace) -> int:
+    from .corpus.reach_eval import evaluate_reachability
+
+    advisories, registry, _ = build_sources(args.snapshot_dir, DEFAULT_CACHE)
+    metrics = evaluate_reachability(args.corpus, advisories, registry, load_symbols(args.symbols))
+    text = json.dumps(metrics, indent=2)
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(text + "\n", encoding="utf-8")
+    print(text)
+    return 0
+
+
+def _add_corpus_parser(sub) -> None:
+    corpus = sub.add_parser("corpus", help="build and inspect the synthetic evaluation corpus")
+    csub = corpus.add_subparsers(dest="corpus_command", required=True)
+    gen = csub.add_parser("generate", help="write repos, truth.jsonl and splits.json from scenario files")
+    gen.add_argument("--scenarios", type=Path, default=Path("corpus/scenarios"))
+    gen.add_argument("--out", type=Path, default=Path("corpus"))
+    gen.add_argument("--n", type=int, default=150)
+    gen.add_argument("--heldout-package-repos", type=int, default=30)
+    gen.add_argument("--seed", type=int, default=2026)
+    gen.set_defaults(func=_cmd_corpus_generate)
+    lock = csub.add_parser("lockfiles", help="npm install --package-lock-only --ignore-scripts in every repo")
+    lock.add_argument("--corpus", type=Path, default=Path("corpus"))
+    lock.set_defaults(func=_cmd_corpus_lockfiles)
+    snap = csub.add_parser("snapshot", help="freeze OSV, npm and KEV data for every corpus package")
+    snap.add_argument("--corpus", type=Path, default=Path("corpus"))
+    snap.add_argument("--out", type=Path, required=True)
+    snap.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE)
+    snap.set_defaults(func=_cmd_corpus_snapshot)
+    reach = csub.add_parser("eval-reach", help="reachability precision and recall against corpus ground truth")
+    reach.add_argument("--corpus", type=Path, default=Path("corpus"))
+    reach.add_argument("--snapshot-dir", type=Path, required=True)
+    reach.add_argument("--symbols", type=Path, default=DEFAULT_SYMBOLS)
+    reach.add_argument("--out", type=Path, default=None)
+    reach.set_defaults(func=_cmd_corpus_eval_reach)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="argon", description="Find and fix vulnerable npm dependencies.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -130,6 +193,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_fix.add_argument("--symbols", type=Path, default=DEFAULT_SYMBOLS)
     p_fix.add_argument("--npm-cache-volume", default=None, help="Docker volume to reuse as the npm cache during installs")
     p_fix.set_defaults(func=_cmd_fix)
+
+    _add_corpus_parser(sub)
     return parser
 
 
