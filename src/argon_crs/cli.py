@@ -1,4 +1,4 @@
-"""Command-line entry point: `argon scan`."""
+"""Command-line entry point: `argon scan`, `argon fix`, `argon corpus ...`, `argon eval`."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from .reachability import Reachability, ReachabilityError, analyze, describe_rea
 from .registry import PackageRegistry, RegistryClient, SnapshotRegistry
 from .pipeline import run_fix
 from .policy.base import parse_policy
+from .pr import open_pr, pr_title, render_pr_body
 from .report import render_markdown, to_json
 from .sandbox import DockerSandbox, SandboxConfig, remove_copy
 from .scanner import Finding, ScanResult, scan, scan_to_json
@@ -101,11 +102,22 @@ def _cmd_fix(args: argparse.Namespace) -> int:
         for name in ("package.json", "package-lock.json"):
             shutil.copyfile(fix.patch_dir / name, out / name)
         remove_copy(fix.patch_dir)
+        (out / "pr-title.txt").write_text(pr_title(fix) + "\n", encoding="utf-8")
+        (out / "pr-body.md").write_text(render_pr_body(result, reach, fix), encoding="utf-8")
     print(f"report: {out / 'report.md'}")
-    if fix.combined_ok:
-        print(f"patched package.json and package-lock.json written to {out}")
-        return 0
-    return 0 if not result.findings else 1
+    if not fix.combined_ok:
+        return 0 if not result.findings else 1
+    print(f"patched package.json, package-lock.json and pr-body.md written to {out}")
+    if args.open_pr:
+        typed = input(f"Opening a pull request pushes a branch from {args.path}. Type the folder name "
+                      f"'{args.path.name}' to confirm: ").strip()
+        if typed != args.path.name:
+            print("not confirmed; no pull request opened", file=sys.stderr)
+            return 1
+        url = open_pr(args.path, out, pr_title(fix), render_pr_body(result, reach, fix),
+                      combined_ok=fix.combined_ok, confirm=True)
+        print(f"pull request: {url}")
+    return 0
 
 
 def _cmd_corpus_generate(args: argparse.Namespace) -> int:
@@ -249,6 +261,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_fix.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE)
     p_fix.add_argument("--symbols", type=Path, default=DEFAULT_SYMBOLS)
     p_fix.add_argument("--npm-cache-volume", default=None, help="Docker volume to reuse as the npm cache during installs")
+    p_fix.add_argument("--open-pr", action="store_true",
+                       help="after a verified fix, push a branch and open a pull request with gh (asks for confirmation)")
     p_fix.set_defaults(func=_cmd_fix)
 
     _add_corpus_parser(sub)
