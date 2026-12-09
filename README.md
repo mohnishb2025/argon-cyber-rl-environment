@@ -59,7 +59,7 @@ lodash@4.17.15 (direct, prod): 5 advisories, max HIGH
 
 **Corpus** (`corpus/`). 150 small repositories generated from 32 hand-written scenarios that use real packages at real vulnerable versions (for example `js-yaml@3.13.0`, `marked@2.0.0`, `minimatch@3.0.4`). Each package is called through a vulnerable function, used only through safe functions, used through an API a later major removed, or declared and never imported. Splits: 84 training repositories, 36 held-out repositories with the same packages, and 30 held-out repositories whose 11 packages never appear in training. Whether an upgrade breaks a repository is measured by running its tests, never assumed. The repositories are synthetic; see [corpus/README.md](corpus/README.md).
 
-On this corpus the reachability analysis matched ground truth on all 278 decisions (precision and recall 1.0 for both `imported` and `vulnerable_call`, `results/reachability.json`). That only shows it handles the five import styles the generator writes; real code will be harder.
+On this corpus the reachability analysis matched ground truth on all 278 decisions (precision and recall 1.0 for both `imported` and `vulnerable_call`, `results/reachability.json`). That only shows it handles the four import styles the generator writes; real code will be harder.
 
 ## Limitations
 
