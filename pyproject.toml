@@ -10,6 +10,9 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = ["numpy>=2.0"]
 
+[project.scripts]
+argon = "argon_crs.cli:main"
+
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 
