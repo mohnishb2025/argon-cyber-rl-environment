@@ -88,6 +88,10 @@ def _tail(*parts: str | bytes | None) -> str:
     return text[-LOG_TAIL:]
 
 
+class SandboxError(RuntimeError):
+    pass
+
+
 MANIFEST_FILES = ("package.json", "package-lock.json")
 # Never copied into the sandbox: version control, installed packages, and npm config files that
 # can point npm at other executables or registries during the networked install step.
@@ -158,10 +162,18 @@ class DockerSandbox:
     def test_command(self, workdir: Path, name: str) -> list[str]:
         return self._base(workdir, name) + ["--network", "none", "-e", "npm_config_cache=/tmp/.npm", self.config.image, "npm", "test"]
 
-    def ensure_image(self, dockerfile_dir: Path) -> None:
+    def ensure_image(self, dockerfile_dir: Path) -> "DockerSandbox":
+        """Check Docker is usable and build the runner image if it is missing."""
+        if shutil.which(self.docker) is None:
+            raise SandboxError("Docker was not found on PATH. Install Docker Desktop (or another Docker engine), "
+                               "start it, then open a new terminal.")
+        info = self.run([self.docker, "info"], capture_output=True, text=True, check=False)
+        if info.returncode != 0:
+            raise SandboxError("Docker is installed but its engine is not running. Start Docker Desktop and retry.")
         inspect = self.run([self.docker, "image", "inspect", self.config.image], capture_output=True, text=True, check=False)
         if inspect.returncode != 0:
             self.run([self.docker, "build", "-t", self.config.image, str(dockerfile_dir)], check=True)
+        return self
 
     def _phase(self, cmd: list[str], name: str, timeout: int) -> tuple[int, str, bool]:
         try:

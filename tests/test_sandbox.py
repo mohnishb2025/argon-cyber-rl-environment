@@ -216,3 +216,15 @@ def test_copy_is_writable_by_the_container_user(repo):
         assert ((copy / "package.json").stat().st_mode & 0o006) == 0o006
     finally:
         shutil.rmtree(copy, ignore_errors=True)
+
+
+def test_missing_docker_gives_a_clear_error(tmp_path, monkeypatch, capsys):
+    import argon_crs.cli as cli
+    from argon_crs.sandbox import SandboxError
+
+    monkeypatch.setattr("argon_crs.sandbox.shutil.which", lambda name: None)
+    with pytest.raises(SandboxError, match="Docker"):
+        DockerSandbox(SandboxConfig()).ensure_image(tmp_path)
+    monkeypatch.setattr(cli, "make_sandbox", lambda args: DockerSandbox(SandboxConfig()).ensure_image(tmp_path))
+    code = cli.main(["corpus", "outcomes", "--corpus", str(tmp_path), "--snapshot-dir", str(tmp_path)])
+    assert code == 2 and "Docker" in capsys.readouterr().err

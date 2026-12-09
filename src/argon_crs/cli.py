@@ -18,7 +18,7 @@ from .pipeline import run_fix
 from .policy.base import parse_policy
 from .pr import open_pr, pr_title, render_pr_body
 from .report import render_markdown, to_json
-from .sandbox import DockerSandbox, SandboxConfig, remove_copy
+from .sandbox import DockerSandbox, SandboxConfig, SandboxError, remove_copy
 from .scanner import Finding, ScanResult, scan, scan_to_json
 
 DEFAULT_CACHE = Path(".argon-cache")
@@ -89,11 +89,12 @@ def make_sandbox(args: argparse.Namespace) -> DockerSandbox:
 
 
 def _cmd_fix(args: argparse.Namespace) -> int:
+    sandbox = make_sandbox(args)  # fail fast if Docker is missing
     advisories, registry, kev = build_sources(args.snapshot_dir, args.cache_dir)
     result = scan(args.path, advisories, registry, kev)
     reach = analyze(args.path, result.findings, load_symbols(args.symbols))
     policy = parse_policy(args.policy)
-    fix = run_fix(args.path, result, reach, policy, make_sandbox(args), budget=args.budget)
+    fix = run_fix(args.path, result, reach, policy, sandbox, budget=args.budget)
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.md").write_text(render_markdown(result, reach, fix), encoding="utf-8")
@@ -161,8 +162,9 @@ def _cmd_corpus_eval_reach(args: argparse.Namespace) -> int:
 def _cmd_corpus_outcomes(args: argparse.Namespace) -> int:
     from .corpus.outcomes import collect_outcomes, default_contexts_for
 
+    sandbox = make_sandbox(args)  # fail fast if Docker is missing
     contexts_for = default_contexts_for(args.snapshot_dir, load_symbols(args.symbols))
-    collect_outcomes(args.corpus, make_sandbox(args), args.corpus / "outcomes.jsonl", contexts_for, workers=args.workers)
+    collect_outcomes(args.corpus, sandbox, args.corpus / "outcomes.jsonl", contexts_for, workers=args.workers)
     print(f"outcomes written to {args.corpus / 'outcomes.jsonl'}")
     return 0
 
@@ -285,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (LockfileError, ReachabilityError) as exc:
+    except (LockfileError, ReachabilityError, SandboxError) as exc:
         print(f"argon: {exc}", file=sys.stderr)
         return 2
 
