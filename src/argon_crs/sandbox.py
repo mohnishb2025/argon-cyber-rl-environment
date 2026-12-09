@@ -1,0 +1,181 @@
+"""Two-phase Docker verification of a candidate fix, on a throwaway copy of the repository.
+
+Adapted from the hardened sandbox in the author's `repair_loop` project.
+
+1. Install: network on (the registry is needed), `--ignore-scripts`, so no package or
+   repository code runs. Updates package-lock.json, then `npm ci`.
+2. Test: `--network none`, read-only root filesystem, all capabilities dropped,
+   no-new-privileges, non-root user, CPU/memory/PID limits, wall-clock timeout.
+   Runs the repository's own `npm test`.
+
+Install scripts are skipped, so packages that need a native build cannot be verified.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import tempfile
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from .actions import Candidate, apply
+from .lockfile import LockfileError, parse_lockfile
+from .models import Dependency
+
+NPM_DEFAULT_TEST = 'echo "Error: no test specified" && exit 1'
+LOG_TAIL = 4000
+INSTALL_SCRIPT = (
+    "npm install --package-lock-only --ignore-scripts --no-audit --no-fund"
+    " && npm ci --ignore-scripts --no-audit --no-fund"
+)
+
+
+@dataclass(frozen=True)
+class SandboxConfig:
+    image: str = "argon-sandbox:1"
+    cpus: float = 1.0
+    memory: str = "1g"
+    pids_limit: int = 256
+    tmpfs_size: str = "512m"
+    install_timeout: int = 300
+    test_timeout: int = 300
+    npm_cache_volume: str | None = None  # named volume for the install step only; None = fresh cache each run
+
+
+@dataclass(frozen=True)
+class RunResult:
+    install_ok: bool
+    tests_ok: bool
+    install_exit: int
+    test_exit: int
+    timed_out: bool
+    duration_s: float
+    install_log_tail: str
+    test_log_tail: str
+    lock_changed: int
+    status: str  # ok | install_failed | tests_failed | timed_out | cannot_verify
+
+
+def has_usable_test_script(repo: Path) -> bool:
+    try:
+        scripts = json.loads((Path(repo) / "package.json").read_text(encoding="utf-8")).get("scripts") or {}
+    except (OSError, json.JSONDecodeError):
+        return False
+    test = (scripts.get("test") or "").strip()
+    return bool(test) and test != NPM_DEFAULT_TEST
+
+
+def lock_changed(before: list[Dependency], after: list[Dependency]) -> int:
+    """Number of package names whose set of installed versions differs."""
+
+    def versions(deps: list[Dependency]) -> dict[str, set[str]]:
+        out: dict[str, set[str]] = {}
+        for d in deps:
+            out.setdefault(d.name, set()).add(d.version)
+        return out
+
+    b, a = versions(before), versions(after)
+    return sum(1 for name in set(b) | set(a) if b.get(name) != a.get(name))
+
+
+def _tail(*parts: str | bytes | None) -> str:
+    text = "".join(p.decode("utf-8", "replace") if isinstance(p, bytes) else (p or "") for p in parts)
+    return text[-LOG_TAIL:]
+
+
+def remove_copy(path: Path) -> None:
+    """Delete a copy made by `verify`, including its temporary parent folder."""
+    path = Path(path)
+    target = path.parent if path.parent.name.startswith("argon-") else path
+    shutil.rmtree(target, ignore_errors=True)
+
+
+class DockerSandbox:
+    def __init__(self, config: SandboxConfig, run=subprocess.run, docker: str = "docker") -> None:
+        self.config = config
+        self.run = run
+        self.docker = docker
+
+    def _base(self, workdir: Path, name: str) -> list[str]:
+        c = self.config
+        return [
+            self.docker, "run", "--rm", "--name", name,
+            "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges",
+            "--user", "65534:65534",
+            "--read-only",
+            "--tmpfs", f"/tmp:rw,nosuid,size={c.tmpfs_size}",
+            "--cpus", str(c.cpus),
+            "--memory", c.memory,
+            "--pids-limit", str(c.pids_limit),
+            "-e", "HOME=/tmp",
+            "-e", "CI=true",
+            "--mount", f"type=bind,src={Path(workdir).resolve()},dst=/workspace",
+            "--workdir", "/workspace",
+        ]
+
+    def install_command(self, workdir: Path, name: str) -> list[str]:
+        cmd = self._base(workdir, name)
+        if self.config.npm_cache_volume:
+            cmd += ["--mount", f"type=volume,src={self.config.npm_cache_volume},dst=/cache", "-e", "npm_config_cache=/cache"]
+        else:
+            cmd += ["-e", "npm_config_cache=/tmp/.npm"]
+        return cmd + [self.config.image, "sh", "-c", INSTALL_SCRIPT]
+
+    def test_command(self, workdir: Path, name: str) -> list[str]:
+        return self._base(workdir, name) + ["--network", "none", "-e", "npm_config_cache=/tmp/.npm", self.config.image, "npm", "test"]
+
+    def ensure_image(self, dockerfile_dir: Path) -> None:
+        inspect = self.run([self.docker, "image", "inspect", self.config.image], capture_output=True, text=True, check=False)
+        if inspect.returncode != 0:
+            self.run([self.docker, "build", "-t", self.config.image, str(dockerfile_dir)], check=True)
+
+    def _phase(self, cmd: list[str], name: str, timeout: int) -> tuple[int, str, bool]:
+        try:
+            done = self.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False)
+            return done.returncode, _tail(done.stdout, done.stderr), False
+        except subprocess.TimeoutExpired as exc:
+            self.run([self.docker, "rm", "-f", name], capture_output=True, text=True, check=False)
+            return 124, _tail(exc.output, exc.stderr, f"\ntimed out after {timeout}s"), True
+
+    def verify(self, repo: Path, candidate: Candidate | None) -> tuple[RunResult, Path]:
+        """Copy `repo`, apply `candidate` (None = baseline), install, test. Caller removes the copy."""
+        started = time.monotonic()
+        copy = Path(tempfile.mkdtemp(prefix="argon-")) / "repo"
+        shutil.copytree(repo, copy, ignore=shutil.ignore_patterns(".git", "node_modules"))
+        if candidate is not None:
+            apply(candidate, copy)
+
+        def result(**kw) -> RunResult:
+            base = dict(install_ok=False, tests_ok=False, install_exit=-1, test_exit=-1, timed_out=False,
+                        install_log_tail="", test_log_tail="", lock_changed=0)
+            base.update(kw)
+            return RunResult(duration_s=round(time.monotonic() - started, 2), **base)
+
+        if not has_usable_test_script(copy):
+            return result(status="cannot_verify", test_log_tail="no usable `test` script in package.json"), copy
+
+        tag = uuid.uuid4().hex[:12]
+        install_exit, install_log, install_to = self._phase(
+            self.install_command(copy, f"argon-install-{tag}"), f"argon-install-{tag}", self.config.install_timeout
+        )
+        if install_exit != 0:
+            status = "timed_out" if install_to else "install_failed"
+            return result(install_exit=install_exit, timed_out=install_to, install_log_tail=install_log, status=status), copy
+
+        try:
+            changed = lock_changed(parse_lockfile(repo), parse_lockfile(copy))
+        except LockfileError:
+            changed = 0
+        test_exit, test_log, test_to = self._phase(
+            self.test_command(copy, f"argon-test-{tag}"), f"argon-test-{tag}", self.config.test_timeout
+        )
+        status = "ok" if test_exit == 0 else ("timed_out" if test_to else "tests_failed")
+        return result(
+            install_ok=True, tests_ok=test_exit == 0, install_exit=0, test_exit=test_exit, timed_out=test_to,
+            install_log_tail=install_log, test_log_tail=test_log, lock_changed=changed, status=status,
+        ), copy
