@@ -187,6 +187,47 @@ def _add_corpus_parser(sub) -> None:
     outc.set_defaults(func=_cmd_corpus_outcomes)
 
 
+def corpus_stats(corpus: Path, env) -> dict:
+    """Counts for the evaluation report, all read from the corpus files."""
+    from .corpus.outcomes import load_outcomes
+
+    rows = load_outcomes(corpus / "outcomes.jsonl").values()
+    runs = [r for r in rows if r["action"] not in ("baseline", "suppress")]
+    bumps = [r for r in runs if r["action"].startswith("bump_")]
+    excluded_path = corpus / "excluded.json"
+    truth = [json.loads(line) for line in (corpus / "truth.jsonl").read_text(encoding="utf-8").splitlines()]
+    return {
+        "repos": len([p for p in (corpus / "repos").iterdir() if p.is_dir()]),
+        "scenarios": len(list((corpus / "scenarios").glob("*.toml"))),
+        "packages": len({t["package"] for t in truth}),
+        "excluded": len(json.loads(excluded_path.read_text(encoding="utf-8"))) if excluded_path.exists() else 0,
+        "decisions": len(env.contexts),
+        "runs": len(runs),
+        "broken_bumps": sum(1 for r in bumps if r["status"] != "ok"),
+        "bump_runs": len(bumps),
+    }
+
+
+def _cmd_eval(args: argparse.Namespace) -> int:
+    from .env import RemediationEnv
+    from .evaluate import render_evaluation_md, run_full_evaluation, train_linucb
+
+    env = RemediationEnv.from_corpus(args.corpus, args.snapshot_dir, load_symbols(args.symbols), cache_dir=Path("results/tmp"))
+    extra = {"corpus": corpus_stats(args.corpus, env)}
+    if args.reachability and args.reachability.exists():
+        extra["reachability"] = json.loads(args.reachability.read_text(encoding="utf-8"))
+    results = run_full_evaluation(env, seeds=args.seeds, extra=extra)
+    for path in (args.out, args.md, args.model):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    args.md.write_text(render_evaluation_md(results), encoding="utf-8")
+    train_linucb(env, env.decisions("train"), results["alpha"], seed=0).save(args.model)
+    for split, res in results["splits"].items():
+        print(f"{split}: {res['verdicts']['linucb vs rule']['verdict']} (LinUCB vs rule)")
+    print(f"report: {args.md}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="argon", description="Find and fix vulnerable npm dependencies.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -211,6 +252,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_fix.set_defaults(func=_cmd_fix)
 
     _add_corpus_parser(sub)
+
+    p_eval = sub.add_parser("eval", help="train LinUCB on the corpus and compare it with baselines on held-out repos")
+    p_eval.add_argument("--corpus", type=Path, default=Path("corpus"))
+    p_eval.add_argument("--snapshot-dir", type=Path, required=True)
+    p_eval.add_argument("--symbols", type=Path, default=DEFAULT_SYMBOLS)
+    p_eval.add_argument("--seeds", type=int, default=20)
+    p_eval.add_argument("--reachability", type=Path, default=Path("results/reachability.json"))
+    p_eval.add_argument("--out", type=Path, default=Path("results/eval.json"))
+    p_eval.add_argument("--md", type=Path, default=Path("docs/evaluation.md"))
+    p_eval.add_argument("--model", type=Path, default=Path("results/linucb.json"))
+    p_eval.set_defaults(func=_cmd_eval)
     return parser
 
 
