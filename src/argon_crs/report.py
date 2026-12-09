@@ -75,12 +75,18 @@ def _run_lines(res: RunResult) -> list[str]:
 
 def render_markdown(scan: ScanResult, reach: dict[str, Reachability], fix: FixResult) -> str:
     name = Path(scan.repo).name
+    ran = any(res is not None for d in fix.decisions for _, res in d.tried)
     lines = [
         f"# argon-crs report: {name}",
         "",
         f"{scan.dependencies_checked} installed packages checked against OSV.dev. "
         f"{len(scan.findings)} vulnerable direct dependencies, {len(scan.transitive)} vulnerable transitive dependencies.",
-        f"Policy: `{fix.policy}`, test-run budget {fix.budget} per dependency. Fixes were tested in the Docker sandbox.",
+        f"Policy: `{fix.policy}`, test-run budget {fix.budget} per dependency.",
+    ]
+    if fix.baseline is not None:
+        lines.append(f"Tests before any change: {fix.baseline.status}.")
+    lines.append("Candidate fixes were tested in the Docker sandbox." if ran else "No candidate fix was tested.")
+    lines += [
         "",
         "| Package | Version | Advisories | Max severity | Reachability | Kept action |",
         "| --- | --- | --- | --- | --- | --- |",

@@ -59,3 +59,17 @@ def test_cli_fix_no_patch_when_combined_fails(acme, snapshot_dir, tmp_path, monk
     assert cli.main(["fix", str(acme), "--snapshot-dir", str(snapshot_dir), "--out", str(out)]) == 1
     assert (out / "report.md").exists()
     assert not (out / "package.json").exists()
+
+
+@pytest.mark.node
+def test_report_states_baseline_and_only_claims_runs_that_happened(acme, snapshot_dir, repo_root):  # noqa: F811
+    result = scan(acme, SnapshotSource(snapshot_dir / "osv.json"), SnapshotRegistry(snapshot_dir / "npm.json"), load_kev(snapshot_dir / "kev.json"))
+    reach = analyze(acme, result.findings, load_symbols(repo_root / "data" / "vulnerable_symbols.json"))
+    ok = run_fix(acme, result, reach, RulePolicy(), FakeSandbox({("js-yaml", "bump_min_same_major"): "ok", ("lodash", "remove_unused"): "ok"}))
+    md = render_markdown(result, reach, ok)
+    assert "Tests before any change: ok." in md
+    assert "Candidate fixes were tested in the Docker sandbox." in md
+    broken = run_fix(acme, result, reach, RulePolicy(), FakeSandbox({}, baseline="tests_failed"))
+    md = render_markdown(result, reach, broken)
+    assert "Tests before any change: tests_failed." in md
+    assert "Docker sandbox." not in md.split("## Decisions")[0].replace("Tests before any change", "")

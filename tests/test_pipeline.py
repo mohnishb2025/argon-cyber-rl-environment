@@ -30,14 +30,17 @@ class FakeSandbox:
     versions into the copy's package-lock.json.
     """
 
-    def __init__(self, outcomes, combined="ok"):
-        self.outcomes, self.combined = outcomes, combined
+    def __init__(self, outcomes, combined="ok", baseline="ok"):
+        self.outcomes, self.combined, self.baseline = outcomes, combined, baseline
         self.calls = []
 
     def verify(self, repo, candidate):
-        cands = candidate if isinstance(candidate, list) else [candidate]
         copy = Path(tempfile.mkdtemp(prefix="argon-")) / "repo"
         shutil.copytree(repo, copy)
+        if candidate is None:
+            self.calls.append("baseline")
+            return run_result(self.baseline, lock_changed=0), copy
+        cands = candidate if isinstance(candidate, list) else [candidate]
         lock = json.loads((copy / "package-lock.json").read_text(encoding="utf-8"))
         for c in cands:
             apply(c, copy)
@@ -120,7 +123,7 @@ def test_suppress_needs_no_run(repo):
     d = fix.decisions[0]
     assert d.chosen.action == "suppress"
     assert d.tried == [(d.chosen, None)]
-    assert sandbox.calls == []
+    assert sandbox.calls == ["baseline"]  # only the before-change test run
     assert fix.combined is None
 
 
@@ -163,4 +166,24 @@ def test_vuln_removed_checks_every_known_advisory_on_the_package(repo):
     sandbox = FakeSandbox({("a", "bump_min_same_major"): "ok"})
     fix = run_fix(repo, scan_of(f), {"a": Reachability("vulnerable_call", True, True)}, RulePolicy(), sandbox)
     assert fix.vuln_removed == {"a": False}
+    shutil.rmtree(fix.patch_dir.parent, ignore_errors=True)
+
+
+def test_baseline_failure_stops_before_any_candidate(repo):
+    sandbox = FakeSandbox({("a", "bump_min_same_major"): "ok"}, baseline="tests_failed")
+    fix = run_fix(repo, scan_of(finding("a")), {"a": Reachability("vulnerable_call", True, True)}, RulePolicy(), sandbox)
+    assert sandbox.calls == ["baseline"]
+    assert fix.baseline.status == "tests_failed"
+    assert fix.decisions[0].tried == [] and fix.decisions[0].chosen is None
+    assert "before any change" in fix.decisions[0].note
+    assert fix.combined is None and fix.combined_ok is False
+
+
+def test_no_suppress_after_removal_broke_the_tests(repo):
+    sandbox = FakeSandbox({("b", "remove_unused"): "tests_failed", ("b", "bump_min_same_major"): "ok"})
+    reach = {"b": Reachability("not_imported", False, True)}
+    fix = run_fix(repo, scan_of(finding("b")), reach, RulePolicy(), sandbox)
+    tried = [c.action for c, _ in fix.decisions[0].tried]
+    assert tried == ["remove_unused", "bump_min_same_major"]
+    assert fix.decisions[0].chosen.action == "bump_min_same_major"
     shutil.rmtree(fix.patch_dir.parent, ignore_errors=True)
