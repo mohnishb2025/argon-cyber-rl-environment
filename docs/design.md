@@ -1,6 +1,6 @@
 # Design: dependency-vulnerability remediation agent with a learned policy
 
-Status: **approved 2026-12-09** (open questions below still open). Branch `rebuild/remediation-policy`.
+Status: **approved 2026-12-09**. Branch `rebuild/remediation-policy`.
 
 ## Why
 
@@ -168,10 +168,10 @@ docs/            design.md  evaluation.md
 5. Environment, LinUCB, baselines, evaluation report.
 6. PR drafting, optional explain step, README rewrite, clean-up plan for approval.
 
-## Open questions for the user
+## Decisions on the open questions (2026-12-09)
 
-1. Docker: install Docker Desktop (free for personal use, uses WSL 2), or allow a clearly labelled non-container runner for the self-written corpus only?
-2. Old hackathon files: remove from the tree as in section 10? This deletes the tracked `crs-agent-backend/rl-memory.json`, which has uncommitted local changes. The untracked demo video would not be touched.
+1. Docker: the user installs Docker Desktop. No non-container runner is built. Tests that need Docker skip until it is running.
+2. Old hackathon files: removed from the tree as in section 10, after the modified `crs-agent-backend/rl-memory.json` is copied to a backup outside the repository. The untracked demo video is not touched.
 
 ## Left for later
 
