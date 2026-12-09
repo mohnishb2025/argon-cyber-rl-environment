@@ -191,7 +191,9 @@ def test_repo_npmrc_is_not_copied_and_npm_config_files_are_pinned(repo):
     shutil.rmtree(copy, ignore_errors=True)
     assert seen["npmrc"] is False
     pairs = flag_pairs(seen["cmd"])
-    assert ("-e", "npm_config_userconfig=/dev/null") in pairs and ("-e", "npm_config_globalconfig=/dev/null") in pairs
+    # two different missing files: npm refuses to load one path as both user and global config
+    assert ("-e", "npm_config_userconfig=/tmp/argon-no-user-npmrc") in pairs
+    assert ("-e", "npm_config_globalconfig=/tmp/argon-no-global-npmrc") in pairs
 
 
 def test_symlinks_are_not_followed(repo, tmp_path):

@@ -145,8 +145,8 @@ class DockerSandbox:
             "--pids-limit", str(c.pids_limit),
             "-e", "HOME=/tmp",
             "-e", "CI=true",
-            "-e", "npm_config_userconfig=/dev/null",
-            "-e", "npm_config_globalconfig=/dev/null",
+            "-e", "npm_config_userconfig=/tmp/argon-no-user-npmrc",  # missing files: no npm config is loaded
+            "-e", "npm_config_globalconfig=/tmp/argon-no-global-npmrc",
             "--mount", f"type=bind,src={Path(workdir).resolve()},dst=/workspace",
             "--workdir", "/workspace",
         ]
