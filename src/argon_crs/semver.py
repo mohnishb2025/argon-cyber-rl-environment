@@ -106,3 +106,95 @@ def semver_distance(a: str, b: str) -> Distance:
     if va.minor != vb.minor:
         return "minor"
     return "patch"
+
+
+_PARTIAL_RE = re.compile(r"^[v=]?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+_OP_SPACE_RE = re.compile(r"(>=|<=|>|<|=|\^|~)\s+")
+
+
+def _partial(text: str) -> tuple[int | None, int | None, int | None]:
+    m = _PARTIAL_RE.match(text)
+    if not m:
+        raise ValueError(f"not a version or partial version: {text!r}")
+    parts = [None if (p is None or p in "xX*") else int(p) for p in m.groups()]
+    # once a part is a wildcard, the rest are too
+    for i in range(1, 3):
+        if parts[i - 1] is None:
+            parts[i] = None
+    return parts[0], parts[1], parts[2]
+
+
+def _bounds_for_xrange(major, minor, patch) -> list[tuple[str, Version]]:
+    if major is None:
+        return []
+    if minor is None:
+        return [(">=", Version(major, 0, 0)), ("<", Version(major + 1, 0, 0))]
+    if patch is None:
+        return [(">=", Version(major, minor, 0)), ("<", Version(major, minor + 1, 0))]
+    return [("=", Version(major, minor, patch))]
+
+
+def _comparators(token: str) -> list[tuple[str, Version]]:
+    if token in ("", "*", "x", "X"):
+        return []
+    for op in (">=", "<=", ">", "<", "=", "^", "~"):
+        if token.startswith(op):
+            rest = token[len(op):]
+            break
+    else:
+        op, rest = "", token
+    major, minor, patch = _partial(rest)
+    if op in ("", "="):
+        return _bounds_for_xrange(major, minor, patch)
+    if major is None:
+        return [] if op in (">=", "<=", "^", "~") else [("<", Version(0, 0, 0))]
+    lo = Version(major, minor or 0, patch or 0)
+    if op == ">=":
+        return [(">=", lo)]
+    if op == "<":
+        return [("<", lo)]
+    if op == ">":
+        if minor is None:
+            return [(">=", Version(major + 1, 0, 0))]
+        if patch is None:
+            return [(">=", Version(major, minor + 1, 0))]
+        return [(">", lo)]
+    if op == "<=":
+        if minor is None:
+            return [("<", Version(major + 1, 0, 0))]
+        if patch is None:
+            return [("<", Version(major, minor + 1, 0))]
+        return [("<=", lo)]
+    if op == "~":
+        if minor is None:
+            return [(">=", lo), ("<", Version(major + 1, 0, 0))]
+        return [(">=", lo), ("<", Version(major, minor + 1, 0))]
+    # caret: keep the left-most non-zero part fixed
+    if major > 0 or minor is None:
+        return [(">=", lo), ("<", Version(major + 1, 0, 0))]
+    if minor > 0 or patch is None:
+        return [(">=", lo), ("<", Version(0, minor + 1, 0))]
+    return [(">=", lo), ("<", Version(0, 0, patch + 1))]
+
+
+def _check(v: Version, op: str, bound: Version) -> bool:
+    return {">=": v >= bound, ">": v > bound, "<": v < bound, "<=": v <= bound, "=": v == bound}[op]
+
+
+def satisfies(version: str, range_text: str) -> bool:
+    """npm range check (||, space-joined comparators, hyphen ranges, ^, ~, x-ranges). Raises ValueError if unparsable."""
+    v = Version.parse(version)
+    for part in range_text.split("||"):
+        part = _OP_SPACE_RE.sub(lambda m: m.group(1), part.strip())
+        if " - " in part:
+            low, high = (s.strip() for s in part.split(" - ", 1))
+            lo_parts = _partial(low)
+            comps = [(">=", Version(lo_parts[0] or 0, lo_parts[1] or 0, lo_parts[2] or 0))]
+            hi = _partial(high)
+            if hi[0] is not None:
+                comps += [c for c in _bounds_for_xrange(*hi) if c[0] != ">="] if None in hi else [("<=", Version(*hi))]
+        else:
+            comps = [c for token in part.split() for c in _comparators(token)]
+        if all(_check(v, op, bound) for op, bound in comps):
+            return True
+    return False
