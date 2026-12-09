@@ -25,13 +25,13 @@ RECORDED_ORDER = ["js-yaml@3.13.0", "lodash@4.17.15"]
 def recorded_transport(fixtures_dir, deps=(JS_YAML, LODASH), querybatch=None):
     osv = fixtures_dir / "osv"
     if querybatch is None:
-        recorded = json.loads((osv / "querybatch_response.json").read_text())["results"]
+        recorded = json.loads((osv / "querybatch_response.json").read_text(encoding="utf-8"))["results"]
         by_label = dict(zip(RECORDED_ORDER, recorded, strict=True))
         labels = list(dict.fromkeys(f"{d.name}@{d.version}" for d in deps))
         querybatch = {"results": [by_label[label] for label in labels]}
     routes = {("POST", QUERYBATCH_URL): querybatch}
     for path in (osv / "vulns").glob("*.json"):
-        routes[("GET", VULN_URL.format(id=path.stem))] = json.loads(path.read_text())
+        routes[("GET", VULN_URL.format(id=path.stem))] = json.loads(path.read_text(encoding="utf-8"))
     return FakeTransport(routes)
 
 

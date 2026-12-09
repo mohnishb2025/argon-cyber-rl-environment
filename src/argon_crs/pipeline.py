@@ -1,0 +1,100 @@
+"""Try candidate fixes in the order a policy gives, keep the first that passes, verify them together."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .actions import Candidate, candidates
+from .lockfile import LockfileError, parse_lockfile
+from .policy.base import DecisionContext, Policy
+from .reachability import Reachability
+from .sandbox import RunResult, remove_copy
+from .scanner import Finding, ScanResult
+from .semver import is_affected
+
+
+@dataclass
+class DecisionRecord:
+    package: str
+    finding: Finding
+    policy_order: list[str]
+    tried: list[tuple[Candidate, RunResult | None]] = field(default_factory=list)
+    chosen: Candidate | None = None
+    scores: dict[str, float] | None = None
+    note: str = ""
+
+
+@dataclass
+class FixResult:
+    policy: str
+    budget: int
+    decisions: list[DecisionRecord]
+    combined: RunResult | None
+    combined_ok: bool
+    patch_dir: Path | None
+    vuln_removed: dict[str, bool]
+
+
+def decision_contexts(scan: ScanResult, reach: dict[str, Reachability]) -> list[DecisionContext]:
+    return [DecisionContext(f, reach[f.dep.name], candidates(f, reach[f.dep.name])) for f in scan.findings]
+
+
+def _decide(repo: Path, ctx: DecisionContext, policy: Policy, sandbox, budget: int) -> DecisionRecord:
+    f = ctx.finding
+    if not ctx.candidates:
+        return DecisionRecord(f.dep.name, f, [], note="no fix available")
+    order = policy.rank(ctx, ctx.valid)
+    scores = policy.scores(ctx, ctx.valid) if hasattr(policy, "scores") else None
+    record = DecisionRecord(f.dep.name, f, order, scores=scores)
+    runs = 0
+    for action in order:
+        c = ctx.candidate(action)
+        if action == "suppress":
+            record.tried.append((c, None))
+            record.chosen = c
+            record.note = "suppressed: the analysis found no use of a vulnerable function"
+            return record
+        if runs >= budget:
+            record.note = f"test-run budget of {budget} used up"
+            return record
+        result, copy = sandbox.verify(repo, c)
+        remove_copy(copy)
+        runs += 1
+        record.tried.append((c, result))
+        if result.status == "ok":
+            record.chosen = c
+            return record
+        if result.status == "cannot_verify":
+            record.note = "cannot verify: the repository has no usable test script"
+            return record
+    record.note = record.note or "no candidate passed the tests"
+    return record
+
+
+def _vuln_removed(patch_dir: Path, records: list[DecisionRecord]) -> dict[str, bool]:
+    try:
+        installed = {d.lock_path: d.version for d in parse_lockfile(patch_dir)}
+    except LockfileError:
+        return {}
+    out = {}
+    for r in records:
+        if r.chosen is None or not r.chosen.changes_manifest:
+            continue
+        version = installed.get(r.finding.dep.lock_path)
+        out[r.package] = version is None or not any(is_affected(version, a) for a in r.finding.advisories)
+    return out
+
+
+def run_fix(
+    repo: Path, scan: ScanResult, reach: dict[str, Reachability], policy: Policy, sandbox, budget: int = 3
+) -> FixResult:
+    records = [_decide(repo, ctx, policy, sandbox, budget) for ctx in decision_contexts(scan, reach)]
+    kept = [r.chosen for r in records if r.chosen is not None and r.chosen.changes_manifest]
+    if not kept:
+        return FixResult(policy.name, budget, records, None, False, None, {})
+    combined, copy = sandbox.verify(repo, kept)
+    if combined.status != "ok":
+        remove_copy(copy)
+        return FixResult(policy.name, budget, records, combined, False, None, {})
+    return FixResult(policy.name, budget, records, combined, True, copy, _vuln_removed(copy, records))

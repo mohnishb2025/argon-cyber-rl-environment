@@ -142,13 +142,13 @@ class DockerSandbox:
             self.run([self.docker, "rm", "-f", name], capture_output=True, text=True, check=False)
             return 124, _tail(exc.output, exc.stderr, f"\ntimed out after {timeout}s"), True
 
-    def verify(self, repo: Path, candidate: Candidate | None) -> tuple[RunResult, Path]:
-        """Copy `repo`, apply `candidate` (None = baseline), install, test. Caller removes the copy."""
+    def verify(self, repo: Path, candidate: Candidate | list[Candidate] | None) -> tuple[RunResult, Path]:
+        """Copy `repo`, apply the candidate(s) (None = baseline), install, test. Caller removes the copy."""
         started = time.monotonic()
         copy = Path(tempfile.mkdtemp(prefix="argon-")) / "repo"
         shutil.copytree(repo, copy, ignore=shutil.ignore_patterns(".git", "node_modules"))
-        if candidate is not None:
-            apply(candidate, copy)
+        for c in candidate if isinstance(candidate, list) else ([candidate] if candidate else []):
+            apply(c, copy)
 
         def result(**kw) -> RunResult:
             base = dict(install_ok=False, tests_ok=False, install_exit=-1, test_exit=-1, timed_out=False,

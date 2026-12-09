@@ -115,3 +115,18 @@ def reachability_to_json(r: Reachability) -> dict:
         "distinct_members": r.distinct_members,
         "parse_errors": r.parse_errors,
     }
+
+
+def describe_reachability(r: Reachability) -> str:
+    if r.level == "vulnerable_call":
+        detail = ", ".join(f"{c['file']}:{c['line']} {c['member']}" for c in r.vulnerable_calls)
+    elif r.level == "imported":
+        detail = ", ".join(f"{i['file']}:{i['line']}" for i in r.imports)
+    else:
+        detail = ""
+    text = f"reachability: {r.level}" + (f" ({detail})" if detail else "")
+    if r.level == "imported" and not r.has_symbol_data:
+        text += " [import-level only: no curated function list for every advisory]"
+    if not r.complete:
+        text += f" [incomplete: {len(r.parse_errors)} files failed to parse]"
+    return text

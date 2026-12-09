@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -11,12 +12,17 @@ from .advisories import AdvisorySource, OsvClient, SnapshotSource
 from .http import UrllibTransport
 from .kev import load_kev
 from .lockfile import LockfileError
-from .reachability import Reachability, ReachabilityError, analyze, load_symbols, reachability_to_json
+from .reachability import Reachability, ReachabilityError, analyze, describe_reachability, load_symbols, reachability_to_json
 from .registry import PackageRegistry, RegistryClient, SnapshotRegistry
+from .pipeline import run_fix
+from .policy.base import parse_policy
+from .report import render_markdown, to_json
+from .sandbox import DockerSandbox, SandboxConfig, remove_copy
 from .scanner import Finding, ScanResult, scan, scan_to_json
 
 DEFAULT_CACHE = Path(".argon-cache")
 DEFAULT_SYMBOLS = Path(__file__).resolve().parents[2] / "data" / "vulnerable_symbols.json"
+SANDBOX_DIR = Path(__file__).resolve().parents[2] / "sandbox"
 
 
 def build_sources(snapshot_dir: Path | None, cache_dir: Path) -> tuple[AdvisorySource, PackageRegistry, frozenset[str]]:
@@ -27,21 +33,6 @@ def build_sources(snapshot_dir: Path | None, cache_dir: Path) -> tuple[AdvisoryS
         return SnapshotSource(snapshot_dir / "osv.json"), SnapshotRegistry(snapshot_dir / "npm.json"), kev
     transport = UrllibTransport()
     return OsvClient(transport, cache_dir), RegistryClient(transport, cache_dir), load_kev(transport)
-
-
-def describe_reachability(r: Reachability) -> str:
-    if r.level == "vulnerable_call":
-        detail = ", ".join(f"{c['file']}:{c['line']} {c['member']}" for c in r.vulnerable_calls)
-    elif r.level == "imported":
-        detail = ", ".join(f"{i['file']}:{i['line']}" for i in r.imports)
-    else:
-        detail = ""
-    text = f"reachability: {r.level}" + (f" ({detail})" if detail else "")
-    if r.level != "not_imported" and not r.has_symbol_data:
-        text += " [import-level only: no curated function list for every advisory]"
-    if not r.complete:
-        text += f" [incomplete: {len(r.parse_errors)} files failed to parse]"
-    return text
 
 
 def _print_finding(f: Finding, out, reach: dict[str, Reachability] | None = None) -> None:
@@ -90,6 +81,33 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     return 0
 
 
+def make_sandbox(args: argparse.Namespace) -> DockerSandbox:
+    sandbox = DockerSandbox(SandboxConfig(npm_cache_volume=args.npm_cache_volume))
+    sandbox.ensure_image(SANDBOX_DIR)
+    return sandbox
+
+
+def _cmd_fix(args: argparse.Namespace) -> int:
+    advisories, registry, kev = build_sources(args.snapshot_dir, args.cache_dir)
+    result = scan(args.path, advisories, registry, kev)
+    reach = analyze(args.path, result.findings, load_symbols(args.symbols))
+    policy = parse_policy(args.policy)
+    fix = run_fix(args.path, result, reach, policy, make_sandbox(args), budget=args.budget)
+    out: Path = args.out
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "report.md").write_text(render_markdown(result, reach, fix), encoding="utf-8")
+    (out / "result.json").write_text(json.dumps(to_json(result, reach, fix), indent=2), encoding="utf-8")
+    if fix.combined_ok and fix.patch_dir is not None:
+        for name in ("package.json", "package-lock.json"):
+            shutil.copyfile(fix.patch_dir / name, out / name)
+        remove_copy(fix.patch_dir)
+    print(f"report: {out / 'report.md'}")
+    if fix.combined_ok:
+        print(f"patched package.json and package-lock.json written to {out}")
+        return 0
+    return 0 if not result.findings else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="argon", description="Find and fix vulnerable npm dependencies.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -101,6 +119,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--reach", action="store_true", help="also check where each vulnerable package is used")
     p_scan.add_argument("--symbols", type=Path, default=DEFAULT_SYMBOLS, help="curated vulnerable-function list")
     p_scan.set_defaults(func=_cmd_scan)
+
+    p_fix = sub.add_parser("fix", help="test candidate fixes in the sandbox and write a verified patch")
+    p_fix.add_argument("path", type=Path)
+    p_fix.add_argument("--out", type=Path, required=True, help="folder for report.md, result.json and the patch")
+    p_fix.add_argument("--policy", default="rule", help="rule | random[:seed] | always:<action> | linucb:<model.json>")
+    p_fix.add_argument("--budget", type=int, default=3, help="sandbox test runs per dependency")
+    p_fix.add_argument("--snapshot-dir", type=Path, default=None)
+    p_fix.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE)
+    p_fix.add_argument("--symbols", type=Path, default=DEFAULT_SYMBOLS)
+    p_fix.add_argument("--npm-cache-volume", default=None, help="Docker volume to reuse as the npm cache during installs")
+    p_fix.set_defaults(func=_cmd_fix)
     return parser
 
 

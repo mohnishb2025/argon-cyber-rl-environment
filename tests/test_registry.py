@@ -5,7 +5,7 @@ from argon_crs.registry import REGISTRY_URL, RegistryClient, SnapshotRegistry, i
 
 
 def packument(fixtures_dir, name):
-    return json.loads((fixtures_dir / "npm" / f"{name}.json").read_text())
+    return json.loads((fixtures_dir / "npm" / f"{name}.json").read_text(encoding="utf-8"))
 
 
 def test_info_from_recorded_js_yaml(fixtures_dir):

@@ -7,13 +7,13 @@ from argon_crs.registry import info_from_packument
 
 
 def recorded(fixtures_dir, name, vuln_ids):
-    info = info_from_packument(json.loads((fixtures_dir / "npm" / f"{name}.json").read_text()))
-    advs = [advisory_from_osv(json.loads((fixtures_dir / "osv" / "vulns" / f"{i}.json").read_text()), name) for i in vuln_ids]
+    info = info_from_packument(json.loads((fixtures_dir / "npm" / f"{name}.json").read_text(encoding="utf-8")))
+    advs = [advisory_from_osv(json.loads((fixtures_dir / "osv" / "vulns" / f"{i}.json").read_text(encoding="utf-8")), name) for i in vuln_ids]
     return info, advs
 
 
 def ids_for(fixtures_dir, index):
-    response = json.loads((fixtures_dir / "osv" / "querybatch_response.json").read_text())
+    response = json.loads((fixtures_dir / "osv" / "querybatch_response.json").read_text(encoding="utf-8"))
     return [v["id"] for v in response["results"][index]["vulns"]]
 
 

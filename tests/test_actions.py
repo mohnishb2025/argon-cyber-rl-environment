@@ -150,3 +150,8 @@ def test_apply_preserves_line_endings(tmp_path, eol):
     apply(cand("bump_min_fix", "3.15.2"), tmp_path)
     raw = (tmp_path / "package.json").read_bytes().decode("utf-8")
     assert raw == text.replace("3.13.0", "3.15.2")
+
+
+def test_never_bumps_to_current_or_lower_version():
+    cands = candidates(finding(None, None, latest="1.0.0", latest_is_fix=True), reach())
+    assert cands == []

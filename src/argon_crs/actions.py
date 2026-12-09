@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .reachability import Reachability
 from .scanner import Finding
-from .semver import semver_distance
+from .semver import Version, semver_distance
 
 ACTIONS = ("bump_min_same_major", "bump_min_fix", "bump_latest", "remove_unused", "suppress")
 BUMPS = ACTIONS[:3]
@@ -47,8 +47,8 @@ def candidates(f: Finding, r: Reachability) -> list[Candidate]:
     out: list[Candidate] = []
     for action in BUMPS:
         to = targets[action]
-        if to is None:
-            continue
+        if to is None or Version.parse(to) <= Version.parse(current):
+            continue  # never "upgrade" to the installed version or below
         same = next((i for i, c in enumerate(out) if c.to_version == to), None)
         if same is not None:
             out[same] = replace(out[same], merged=out[same].merged + (action,))

@@ -80,8 +80,8 @@ def test_verify_runs_install_then_test_on_a_copy(repo):
     try:
         assert result.status == "ok" and result.install_ok and result.tests_ok
         assert len(fake.commands) == 2
-        assert json.loads((copy / "package.json").read_text())["dependencies"]["js-yaml"] == "3.15.2"
-        assert json.loads((repo / "package.json").read_text())["dependencies"]["js-yaml"] == "3.13.0"
+        assert json.loads((copy / "package.json").read_text(encoding="utf-8"))["dependencies"]["js-yaml"] == "3.15.2"
+        assert json.loads((repo / "package.json").read_text(encoding="utf-8"))["dependencies"]["js-yaml"] == "3.13.0"
         assert not (copy / "node_modules").exists()
         mount = next(a for a in fake.commands[0] if a.startswith("type=bind"))
         assert str(copy) in mount
@@ -113,7 +113,7 @@ def test_verify_timeout_maps_to_timed_out(repo):
 
 
 def test_cannot_verify_without_test_script(repo):
-    data = json.loads((repo / "package.json").read_text())
+    data = json.loads((repo / "package.json").read_text(encoding="utf-8"))
     del data["scripts"]
     (repo / "package.json").write_text(json.dumps(data), encoding="utf-8")
     fake = FakeRun()

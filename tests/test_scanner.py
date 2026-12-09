@@ -26,13 +26,13 @@ def snapshot_dir(tmp_path, fixtures_dir, acme):
     out = tmp_path / "snap"
     deps = parse_lockfile(acme)
     # Only js-yaml and lodash were recorded; every other acme package gets an empty OSV result.
-    recorded = json.loads((fixtures_dir / "osv" / "querybatch_response.json").read_text())["results"]
+    recorded = json.loads((fixtures_dir / "osv" / "querybatch_response.json").read_text(encoding="utf-8"))["results"]
     by_label = {"js-yaml@3.13.0": recorded[0], "lodash@4.17.15": recorded[1]}
     labels = list(dict.fromkeys(f"{d.name}@{d.version}" for d in deps))
     transport = recorded_transport(fixtures_dir, querybatch={"results": [by_label.get(x, {}) for x in labels]})
     write_snapshot(out / "osv.json", deps, OsvClient(transport))
     npm = FakeTransport(
-        {("GET", REGISTRY_URL + n): json.loads((fixtures_dir / "npm" / f"{n}.json").read_text()) for n in ("js-yaml", "lodash")}
+        {("GET", REGISTRY_URL + n): json.loads((fixtures_dir / "npm" / f"{n}.json").read_text(encoding="utf-8")) for n in ("js-yaml", "lodash")}
     )
     write_registry_snapshot(out / "npm.json", ["js-yaml", "lodash"], RegistryClient(npm))
     shutil.copy(fixtures_dir / "kev.json", out / "kev.json")
