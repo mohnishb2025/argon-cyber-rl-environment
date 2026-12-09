@@ -145,6 +145,15 @@ def _cmd_corpus_eval_reach(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_corpus_outcomes(args: argparse.Namespace) -> int:
+    from .corpus.outcomes import collect_outcomes, default_contexts_for
+
+    contexts_for = default_contexts_for(args.snapshot_dir, load_symbols(args.symbols))
+    collect_outcomes(args.corpus, make_sandbox(args), args.corpus / "outcomes.jsonl", contexts_for, workers=args.workers)
+    print(f"outcomes written to {args.corpus / 'outcomes.jsonl'}")
+    return 0
+
+
 def _add_corpus_parser(sub) -> None:
     corpus = sub.add_parser("corpus", help="build and inspect the synthetic evaluation corpus")
     csub = corpus.add_subparsers(dest="corpus_command", required=True)
@@ -169,6 +178,13 @@ def _add_corpus_parser(sub) -> None:
     reach.add_argument("--symbols", type=Path, default=DEFAULT_SYMBOLS)
     reach.add_argument("--out", type=Path, default=None)
     reach.set_defaults(func=_cmd_corpus_eval_reach)
+    outc = csub.add_parser("outcomes", help="run every valid action on every decision in the sandbox (resumable)")
+    outc.add_argument("--corpus", type=Path, default=Path("corpus"))
+    outc.add_argument("--snapshot-dir", type=Path, required=True)
+    outc.add_argument("--symbols", type=Path, default=DEFAULT_SYMBOLS)
+    outc.add_argument("--workers", type=int, default=4)
+    outc.add_argument("--npm-cache-volume", default="argon-npm-cache")
+    outc.set_defaults(func=_cmd_corpus_outcomes)
 
 
 def build_parser() -> argparse.ArgumentParser:
