@@ -12,3 +12,13 @@ node_modules/
 npm-debug.log*
 .DS_Store
 Thumbs.db
+
+# Python
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+
+# argon-crs local caches and scratch output
+.argon-cache/
+results/tmp/
