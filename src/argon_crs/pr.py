@@ -89,20 +89,28 @@ def open_pr(repo: Path, patch_dir: Path, title: str, body: str, *, combined_ok: 
     repo, patch_dir = Path(repo), Path(patch_dir)
     digest = hashlib.sha256((patch_dir / "package.json").read_bytes()).hexdigest()[:8]
     branch = f"argon/fix-{digest}"
+    files = ["package.json", "package-lock.json"]
 
     def git(*args: str) -> subprocess.CompletedProcess:
         return run(["git", *args], cwd=repo, capture_output=True, text=True, check=True)
 
+    if git("status", "--porcelain", "--", *files).stdout.strip():
+        raise PermissionError("package.json or package-lock.json has uncommitted changes; commit or stash them first")
+    original = git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
     git("switch", "-c", branch)
-    for name in ("package.json", "package-lock.json"):
-        shutil.copyfile(patch_dir / name, repo / name)
-    git("add", "package.json", "package-lock.json")
-    git("commit", "-m", title)
-    git("push", "-u", "origin", branch)
-    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as fh:
-        fh.write(body)
-        body_file = fh.name
-    created = run(["gh", "pr", "create", "--title", title, "--body-file", body_file, "--head", branch],
-                  cwd=repo, capture_output=True, text=True, check=True)
-    Path(body_file).unlink(missing_ok=True)
-    return created.stdout.strip()
+    try:
+        for name in files:
+            shutil.copyfile(patch_dir / name, repo / name)
+        git("add", "--", *files)
+        git("commit", "-m", title, "--", *files)  # only these two files, whatever else is staged
+        git("push", "-u", "origin", branch)
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as fh:
+            fh.write(body)
+            body_file = fh.name
+        created = run(["gh", "pr", "create", "--title", title, "--body-file", body_file, "--head", branch],
+                      cwd=repo, capture_output=True, text=True, check=True)
+        Path(body_file).unlink(missing_ok=True)
+        return created.stdout.strip()
+    finally:
+        if original and original != "HEAD":
+            git("switch", original)

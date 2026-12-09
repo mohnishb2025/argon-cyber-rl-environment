@@ -109,9 +109,10 @@ def _cmd_fix(args: argparse.Namespace) -> int:
         return 0 if not result.findings else 1
     print(f"patched package.json, package-lock.json and pr-body.md written to {out}")
     if args.open_pr:
-        typed = input(f"Opening a pull request pushes a branch from {args.path}. Type the folder name "
-                      f"'{args.path.name}' to confirm: ").strip()
-        if typed != args.path.name:
+        expected = args.path.resolve().name
+        typed = input(f"Opening a pull request pushes a branch from {args.path.resolve()}. Type the folder name "
+                      f"'{expected}' to confirm: ").strip()
+        if not typed or typed != expected:
             print("not confirmed; no pull request opened", file=sys.stderr)
             return 1
         url = open_pr(args.path, out, pr_title(fix), render_pr_body(result, reach, fix),

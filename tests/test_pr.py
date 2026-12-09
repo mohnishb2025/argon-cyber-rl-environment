@@ -79,7 +79,9 @@ def test_opens_pr_on_allowed_path(tmp_path, patch_dir):
     url = open_pr(repo, patch_dir, "Fix vulnerable dependencies: js-yaml", "body text", combined_ok=True, confirm=True, run=run)
     assert url == "https://github.com/o/r/pull/1"
     names = [c[:2] for c in run.commands]
-    assert names[0] == ["git", "switch"] and run.commands[0][2] == "-c" and run.commands[0][3].startswith("argon/fix-")
+    switch = next(c for c in run.commands if c[:3] == ["git", "switch", "-c"])
+    assert switch[3].startswith("argon/fix-")
+    assert names.index(["git", "status"]) < run.commands.index(switch)  # checks for local edits first
     assert ["git", "push"] in names and ["gh", "pr"] in names
     gh = next(c for c in run.commands if c[:3] == ["gh", "pr", "create"])
     assert "--body-file" in gh
@@ -103,3 +105,52 @@ def test_cli_fix_open_pr_requires_typed_name(acme, snapshot_dir, tmp_path, monke
     monkeypatch.setattr("builtins.input", lambda prompt: acme.name)
     assert cli.main(["fix", str(acme), "--snapshot-dir", str(snapshot_dir), "--out", str(out), "--open-pr"]) == 0
     assert calls and calls[0]["confirm"] is True and calls[0]["combined_ok"] is True
+
+
+@pytest.mark.node
+def test_cli_open_pr_rejects_empty_answer_for_dot_path(acme, snapshot_dir, tmp_path, monkeypatch):  # noqa: F811
+    import argon_crs.cli as cli
+
+    fake = FakeSandbox({("js-yaml", "bump_min_same_major"): "ok", ("lodash", "remove_unused"): "ok"})
+    monkeypatch.setattr(cli, "make_sandbox", lambda args: fake)
+    calls = []
+    monkeypatch.setattr(cli, "open_pr", lambda *a, **k: calls.append(k) or "url")
+    monkeypatch.setattr("builtins.input", lambda prompt: "")
+    monkeypatch.chdir(acme)
+    assert cli.main(["fix", ".", "--snapshot-dir", str(snapshot_dir), "--out", str(tmp_path / "o"), "--open-pr"]) == 1
+    assert calls == []
+
+
+def test_open_pr_commits_only_manifest_files_and_restores_branch(tmp_path, patch_dir):
+    repo = tmp_path / "target"
+    repo.mkdir()
+
+    class Git(Recorder):
+        def __call__(self, cmd, **kwargs):
+            if cmd[:3] == ["git", "rev-parse", "--abbrev-ref"]:
+                self.commands.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, "main\n", "")
+            return super().__call__(cmd, **kwargs)
+
+    run = Git()
+    open_pr(repo, patch_dir, "t", "b", combined_ok=True, confirm=True, run=run)
+    commit = next(c for c in run.commands if c[:2] == ["git", "commit"])
+    assert commit[-3:] == ["--", "package.json", "package-lock.json"]
+    assert run.commands[-1] == ["git", "switch", "main"]
+
+
+def test_open_pr_refuses_local_changes_to_manifest(tmp_path, patch_dir):
+    repo = tmp_path / "target"
+    repo.mkdir()
+
+    class Dirty(Recorder):
+        def __call__(self, cmd, **kwargs):
+            if cmd[:3] == ["git", "status", "--porcelain"]:
+                self.commands.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, " M package.json\n", "")
+            return super().__call__(cmd, **kwargs)
+
+    run = Dirty()
+    with pytest.raises(PermissionError, match="uncommitted"):
+        open_pr(repo, patch_dir, "t", "b", combined_ok=True, confirm=True, run=run)
+    assert not any(c[:2] == ["git", "switch"] for c in run.commands)
