@@ -1,8 +1,9 @@
 """Held-out evaluation of the learned policy against simple baselines.
 
 Every number here comes from the measured outcome table. Seeded policies (random, LinUCB) are
-run with several seeds; per-decision results are averaged over seeds, and 95% intervals come
-from a bootstrap over decisions. LinUCB vs a baseline is judged on paired per-decision rewards.
+run with several seeds; per-decision results are averaged over seeds. 95% intervals come from a
+bootstrap that resamples repositories (decisions in one repository are not independent).
+LinUCB vs a baseline is judged on paired per-decision rewards, resampled the same way.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ METRIC_LABELS = {
     "fixed_first": "Fixed at first try",
     "broke_tests": "First try broke tests",
     "unsafe_suppress": "Unsafe suppress",
-    "fixed_within_budget": "Fixed within 3 runs",
+    "fixed_within_budget": "Fixed within {budget} runs",
     "runs": "Sandbox runs used",
 }
 
@@ -38,14 +39,21 @@ def decision_metrics(env: RemediationEnv, d: Decision, order: list[str], budget:
 
     first = order[0]
     first_row = env.outcome(d, first)
-    runs, fixed = 0, False
-    for action in order:
+    runs, fixed, removal_failed = 0, False, False
+    for action in order:  # same rules as pipeline._decide
+        if action == "suppress" and removal_failed:
+            continue
         if action == "suppress" or runs >= budget:
             break
         runs += 1
-        if env.outcome(d, action)["status"] == "ok":
+        status = env.outcome(d, action)["status"]
+        if status == "ok":
             fixed = is_fix(action)
             break
+        if status == "cannot_verify":
+            break
+        if action == "remove_unused":
+            removal_failed = True
     return {
         "reward": env.reward(d, first),
         "fixed_first": float(first != "suppress" and is_fix(first)),
@@ -90,20 +98,30 @@ def select_alpha(env: RemediationEnv, train: list[Decision], grid=(0.1, 0.3, 1.0
     return best
 
 
-def bootstrap_ci(values: np.ndarray, n: int = 2000, seed: int = 2026, level: float = 0.95) -> tuple[float, float]:
+def bootstrap_ci(values: np.ndarray, n: int = 2000, seed: int = 2026, level: float = 0.95,
+                 groups: np.ndarray | None = None) -> tuple[float, float]:
+    """Percentile bootstrap of the mean. With `groups`, whole groups (repositories) are resampled."""
     values = np.asarray(values, dtype=float)
     if len(values) == 0:
         return (float("nan"), float("nan"))
     rng = np.random.default_rng(seed)
-    means = rng.choice(values, size=(n, len(values)), replace=True).mean(axis=1)
+    if groups is None:
+        means = rng.choice(values, size=(n, len(values)), replace=True).mean(axis=1)
+    else:
+        groups = np.asarray(groups)
+        labels = np.unique(groups)
+        sums = np.array([values[groups == g].sum() for g in labels])
+        counts = np.array([(groups == g).sum() for g in labels])
+        picks = rng.integers(0, len(labels), size=(n, len(labels)))
+        means = sums[picks].sum(axis=1) / counts[picks].sum(axis=1)
     tail = (1 - level) / 2 * 100
     return float(np.percentile(means, tail)), float(np.percentile(means, 100 - tail))
 
 
-def paired_verdict(a: np.ndarray, b: np.ndarray, seed: int = 2026) -> dict:
+def paired_verdict(a: np.ndarray, b: np.ndarray, seed: int = 2026, groups: np.ndarray | None = None) -> dict:
     """Is policy a's per-decision reward higher than b's? Bootstrap CI of the mean paired difference."""
     diff = np.asarray(a, dtype=float) - np.asarray(b, dtype=float)
-    lo, hi = bootstrap_ci(diff, seed=seed)
+    lo, hi = bootstrap_ci(diff, seed=seed, groups=groups)
     verdict = "better" if lo > 0 else ("worse" if hi < 0 else "no clear difference")
     return {"mean_diff": float(diff.mean()) if len(diff) else float("nan"), "ci": [lo, hi], "verdict": verdict}
 
@@ -139,12 +157,14 @@ def evaluate(env: RemediationEnv, split: str, seeds: int = 20, alpha: float | No
         per_policy[name] = {m: np.array([[r[i][m] for i in range(len(decisions))] for r in runs]).mean(axis=0)
                             for m in METRICS}
         seed_means[name] = [float(np.mean([x["reward"] for x in r])) if r else float("nan") for r in runs]
+    groups = np.array([d.repo for d in decisions])
     summary = {
-        name: {m: {"mean": float(v.mean()) if len(v) else float("nan"), "ci": list(bootstrap_ci(v))} for m, v in metrics.items()}
+        name: {m: {"mean": float(v.mean()) if len(v) else float("nan"), "ci": list(bootstrap_ci(v, groups=groups))}
+               for m, v in metrics.items()}
         for name, metrics in per_policy.items()
     }
     verdicts = {
-        f"linucb vs {base}": paired_verdict(per_policy["linucb"]["reward"], per_policy[base]["reward"])
+        f"linucb vs {base}": paired_verdict(per_policy["linucb"]["reward"], per_policy[base]["reward"], groups=groups)
         for base in ("rule", "always:bump_min_fix", "always:bump_latest")
     }
     return {
@@ -154,6 +174,7 @@ def evaluate(env: RemediationEnv, split: str, seeds: int = 20, alpha: float | No
         "dropped": env.dropped.get(split, 0),
         "alpha": alpha,
         "seeds": seeds,
+        "budget": budget,
         "policies": summary,
         "verdicts": verdicts,
         "linucb_seed_reward_std": float(np.std(seed_means["linucb"])),
@@ -234,9 +255,9 @@ def render_evaluation_md(results: dict) -> str:
             f"## Split: {split}",
             "",
             f"{res['n_decisions']} decisions in {res['n_repos']} repositories ({res['dropped']} dropped for missing outcomes). "
-            f"LinUCB alpha {res['alpha']}, {res['seeds']} seeds. Brackets: 95% bootstrap interval over decisions.",
+            f"LinUCB alpha {res['alpha']}, {res['seeds']} seeds. Brackets: 95% bootstrap interval, resampling repositories.",
             "",
-            "| Policy | " + " | ".join(METRIC_LABELS[m] for m in METRICS) + " |",
+            "| Policy | " + " | ".join(METRIC_LABELS[m].format(budget=res.get("budget", 3)) for m in METRICS) + " |",
             "| --- " * (len(METRICS) + 1) + "|",
         ]
         for name in POLICY_NAMES:

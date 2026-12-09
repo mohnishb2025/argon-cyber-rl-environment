@@ -107,3 +107,33 @@ def test_cli_eval_writes_report(tmp_path, monkeypatch):
     assert set(data["splits"]) == {"heldout_repo", "heldout_package"}
     assert "LinUCB vs rule" in out_md.read_text(encoding="utf-8")
     assert model.exists()
+
+
+def test_repo_level_bootstrap_is_wider_for_correlated_decisions():
+    values = np.array([1.0] * 10 + [0.0] * 10 + [1.0] * 10 + [0.0] * 10 + [1.0] * 10 + [0.0] * 10)
+    groups = np.repeat(np.arange(6), 10)
+    lo_d, hi_d = bootstrap_ci(values, seed=1)
+    lo_g, hi_g = bootstrap_ci(values, seed=1, groups=groups)
+    assert (hi_g - lo_g) > 2 * (hi_d - lo_d)
+
+
+def test_metrics_skip_suppress_after_failed_removal():
+    from dataclasses import replace
+
+    from argon_crs.actions import Candidate
+
+    env = make_env()
+    d = env.decisions("train")[0]
+    cands = [Candidate("bump_min_same_major", "p", "1.0.0", "1.2.0", "minor", manifest_key="p"),
+             Candidate("remove_unused", "p", "1.0.0", None, "none", manifest_key="p"),
+             Candidate("suppress", "p", "1.0.0", None, "none", manifest_key="p")]
+    d = replace(d, ctx=replace(d.ctx, candidates=cands))
+    env.outcomes[(d.repo, "p", "remove_unused")] = row(action="remove_unused", status="tests_failed", distance="none")
+    m = decision_metrics(env, d, ["remove_unused", "suppress", "bump_min_same_major"], budget=3)
+    assert m["runs"] == 2 and m["fixed_within_budget"] == 1.0
+
+
+def test_budget_label_follows_budget():
+    env = make_env()
+    results = {"splits": {"heldout_repo": evaluate(env, "heldout_repo", seeds=1, alpha=1.0, budget=2)}}
+    assert "Fixed within 2 runs" in render_evaluation_md(results)
