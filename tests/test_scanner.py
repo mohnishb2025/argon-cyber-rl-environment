@@ -75,3 +75,19 @@ def test_cli_scan_missing_lockfile(tmp_path, capsys):
     (tmp_path / "package.json").write_text("{}", encoding="utf-8")
     assert main(["scan", str(tmp_path)]) == 2
     assert "package-lock.json" in capsys.readouterr().err
+
+
+@pytest.mark.node
+def test_cli_scan_reach(acme, snapshot_dir, capsys):
+    assert main(["scan", str(acme), "--snapshot-dir", str(snapshot_dir), "--reach"]) == 0
+    out = capsys.readouterr().out
+    assert "reachability: vulnerable_call (checkout.js:5 load)" in out
+    assert "reachability: not_imported" in out
+
+
+@pytest.mark.node
+def test_cli_scan_reach_json(acme, snapshot_dir, capsys):
+    assert main(["scan", str(acme), "--snapshot-dir", str(snapshot_dir), "--reach", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    levels = {f["package"]: f["reachability"]["level"] for f in data["findings"]}
+    assert levels == {"js-yaml": "vulnerable_call", "lodash": "not_imported"}

@@ -1,0 +1,15 @@
+{
+  "_about": "Hand-curated. For each advisory, the package exports that the advisory text names as vulnerable. OSV npm records do not carry this data. An advisory with no entry here gives import-level reachability only.",
+  "GHSA-8j8c-7jfh-h6hx": {
+    "package": "js-yaml",
+    "functions": ["load"],
+    "source": "https://osv.dev/vulnerability/GHSA-8j8c-7jfh-h6hx",
+    "note": "Advisory text: load() may execute injected code; safeLoad() is unaffected."
+  },
+  "GHSA-p6mc-m468-83gw": {
+    "package": "lodash",
+    "functions": ["pick", "set", "setWith", "update", "updateWith", "zipObjectDeep"],
+    "source": "https://osv.dev/vulnerability/GHSA-p6mc-m468-83gw",
+    "note": "Advisory text names these six functions."
+  }
+}
