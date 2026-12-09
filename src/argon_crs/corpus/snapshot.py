@@ -18,7 +18,8 @@ def build_snapshot(corpus_dir: Path, out_dir: Path, transport: Transport, cache_
     for repo in sorted((Path(corpus_dir) / "repos").iterdir()):
         deps.extend(parse_lockfile(repo))
     out_dir = Path(out_dir)
-    write_snapshot(out_dir / "osv.json", deps, OsvClient(transport, cache_dir))
+    write_snapshot(out_dir / "osv.json", deps, OsvClient(transport, cache_dir),
+                   package_names=sorted({d.name for d in deps if d.direct}))
     write_registry_snapshot(out_dir / "npm.json", sorted({d.name for d in deps if d.direct}), RegistryClient(transport, cache_dir))
     kev = transport.get_json(KEV_URL)
     trimmed = {

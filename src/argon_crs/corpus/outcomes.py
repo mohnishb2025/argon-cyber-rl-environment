@@ -36,7 +36,7 @@ def _vuln_removed(copy: Path, ctx: DecisionContext) -> bool:
     except LockfileError:
         return False
     version = installed.get(ctx.finding.dep.lock_path)
-    return version is None or not any(is_affected(version, a) for a in ctx.finding.advisories)
+    return version is None or not any(is_affected(version, a) for a in ctx.finding.all_advisories)
 
 
 def default_contexts_for(snapshot_dir: Path, symbols: dict) -> ContextsFor:

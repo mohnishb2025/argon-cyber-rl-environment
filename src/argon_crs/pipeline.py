@@ -82,7 +82,7 @@ def _vuln_removed(patch_dir: Path, records: list[DecisionRecord]) -> dict[str, b
         if r.chosen is None or not r.chosen.changes_manifest:
             continue
         version = installed.get(r.finding.dep.lock_path)
-        out[r.package] = version is None or not any(is_affected(version, a) for a in r.finding.advisories)
+        out[r.package] = version is None or not any(is_affected(version, a) for a in r.finding.all_advisories)
     return out
 
 

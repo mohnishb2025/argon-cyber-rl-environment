@@ -3,7 +3,7 @@ import shutil
 
 import pytest
 
-from argon_crs.advisories import OsvClient, SnapshotSource, write_snapshot
+from argon_crs.advisories import QUERY_URL, OsvClient, SnapshotSource, write_snapshot
 from argon_crs.cli import main
 from argon_crs.http import FakeTransport
 from argon_crs.kev import load_kev
@@ -30,7 +30,10 @@ def snapshot_dir(tmp_path, fixtures_dir, acme):
     by_label = {"js-yaml@3.13.0": recorded[0], "lodash@4.17.15": recorded[1]}
     labels = list(dict.fromkeys(f"{d.name}@{d.version}" for d in deps))
     transport = recorded_transport(fixtures_dir, querybatch={"results": [by_label.get(x, {}) for x in labels]})
-    write_snapshot(out / "osv.json", deps, OsvClient(transport))
+    transport.routes[("POST", QUERY_URL)] = [  # package-wide answers, in sorted name order
+        json.loads((fixtures_dir / "osv" / "package" / f"{n}.json").read_text(encoding="utf-8")) for n in ("js-yaml", "lodash")
+    ]
+    write_snapshot(out / "osv.json", deps, OsvClient(transport), package_names=["js-yaml", "lodash"])
     npm = FakeTransport(
         {("GET", REGISTRY_URL + n): json.loads((fixtures_dir / "npm" / f"{n}.json").read_text(encoding="utf-8")) for n in ("js-yaml", "lodash")}
     )
@@ -91,3 +94,33 @@ def test_cli_scan_reach_json(acme, snapshot_dir, capsys):
     data = json.loads(capsys.readouterr().out)
     levels = {f["package"]: f["reachability"]["level"] for f in data["findings"]}
     assert levels == {"js-yaml": "vulnerable_call", "lodash": "not_imported"}
+
+
+def test_fix_avoids_advisories_that_only_affect_newer_versions(tmp_path):
+    """Installed 1.0.0 has advisory A (fixed 1.0.1); B affects 1.0.1 only (fixed 1.0.2). The fix must be 1.0.2."""
+    from argon_crs.advisories import QUERY_URL, QUERYBATCH_URL, VULN_URL
+
+    def rec(vid, introduced, fixed):
+        return {"id": vid, "summary": vid, "database_specific": {"severity": "HIGH"},
+                "affected": [{"package": {"name": "p", "ecosystem": "npm"},
+                              "ranges": [{"type": "SEMVER", "events": [{"introduced": introduced}, {"fixed": fixed}]}]}]}
+
+    a, b = rec("GHSA-a", "0", "1.0.1"), rec("GHSA-b", "1.0.1", "1.0.2")
+    repo = tmp_path / "r"
+    repo.mkdir()
+    (repo / "package.json").write_text(json.dumps({"dependencies": {"p": "1.0.0"}}), encoding="utf-8")
+    lock = {"lockfileVersion": 3, "packages": {"": {"dependencies": {"p": "1.0.0"}}, "node_modules/p": {"version": "1.0.0"}}}
+    (repo / "package-lock.json").write_text(json.dumps(lock), encoding="utf-8")
+    packument = {"name": "p", "dist-tags": {"latest": "1.0.2"},
+                 "versions": {v: {"version": v} for v in ("1.0.0", "1.0.1", "1.0.2")}}
+    t = FakeTransport({
+        ("POST", QUERYBATCH_URL): {"results": [{"vulns": [{"id": "GHSA-a"}]}]},
+        ("GET", VULN_URL.format(id="GHSA-a")): a,
+        ("POST", QUERY_URL): {"vulns": [a, b]},
+        ("GET", REGISTRY_URL + "p"): packument,
+    })
+    result = scan(repo, OsvClient(t), RegistryClient(t), frozenset())
+    f = result.findings[0]
+    assert [x.id for x in f.advisories] == ["GHSA-a"]
+    assert sorted(x.id for x in f.package_advisories) == ["GHSA-a", "GHSA-b"]
+    assert (f.fix_same_major, f.fix_any) == ("1.0.2", "1.0.2")

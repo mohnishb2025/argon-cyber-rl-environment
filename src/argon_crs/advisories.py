@@ -15,6 +15,7 @@ from .http import Transport
 from .models import SEVERITY_RANK, Advisory, Dependency
 
 QUERYBATCH_URL = "https://api.osv.dev/v1/querybatch"
+QUERY_URL = "https://api.osv.dev/v1/query"
 VULN_URL = "https://api.osv.dev/v1/vulns/{id}"
 BATCH_SIZE = 1000
 
@@ -27,6 +28,10 @@ class SnapshotMiss(KeyError):
 
 class AdvisorySource(Protocol):
     def advisories_for(self, deps: list[Dependency]) -> dict[Key, list[Advisory]]: ...
+
+    def package_advisories(self, names: list[str]) -> dict[str, list[Advisory]]:
+        """Every advisory on each package, whatever versions it affects (for choosing a clean fix version)."""
+        ...
 
 
 def advisory_from_osv(raw: dict, package: str) -> Advisory | None:
@@ -107,6 +112,27 @@ class OsvClient:
         raw_by_id = {i: self.fetch_raw(i) for i in dict.fromkeys(i for k in keys for i in ids[k])}
         return _assemble(keys, ids, raw_by_id)
 
+    def package_raw(self, name: str) -> list[dict]:
+        """Full OSV records for every advisory on `name` (POST /v1/query without a version)."""
+        records: list[dict] = []
+        token = None
+        while True:
+            body = {"package": {"name": name, "ecosystem": "npm"}}
+            if token:
+                body["page_token"] = token
+            page = self.transport.post_json(QUERY_URL, body)
+            records.extend(page.get("vulns", []))
+            token = page.get("next_page_token")
+            if not token:
+                return records
+
+    def package_advisories(self, names: list[str]) -> dict[str, list[Advisory]]:
+        out = {}
+        for name in dict.fromkeys(names):
+            advisories = [advisory_from_osv(raw, name) for raw in self.package_raw(name)]
+            out[name] = [a for a in advisories if a is not None]
+        return out
+
 
 class SnapshotSource:
     """Reads a snapshot written by `write_snapshot`. Never touches the network."""
@@ -116,6 +142,7 @@ class SnapshotSource:
         self.created: str = data["created"]
         self.queries: dict[str, list[str]] = data["queries"]
         self.raw: dict[str, dict] = data["advisories"]
+        self.packages: dict[str, list[str]] | None = data.get("packages")
 
     def advisories_for(self, deps: list[Dependency]) -> dict[Key, list[Advisory]]:
         keys = _unique_keys(deps)
@@ -127,15 +154,31 @@ class SnapshotSource:
             ids[(name, version)] = self.queries[label]
         return _assemble(keys, ids, self.raw)
 
+    def package_advisories(self, names: list[str]) -> dict[str, list[Advisory]]:
+        out = {}
+        for name in dict.fromkeys(names):
+            if self.packages is None or name not in self.packages:
+                raise SnapshotMiss(f"package-wide advisories for {name} are not in the snapshot (created {self.created})")
+            advisories = [advisory_from_osv(self.raw[i], name) for i in self.packages[name]]
+            out[name] = [a for a in advisories if a is not None]
+        return out
 
-def write_snapshot(path: Path, deps: list[Dependency], client: OsvClient) -> None:
+
+def write_snapshot(path: Path, deps: list[Dependency], client: OsvClient, package_names: list[str] | None = None) -> None:
+    """Freeze OSV answers: per installed version for `deps`, and package-wide for `package_names`."""
     ids = client.query_ids(deps)
     raw = {i: client.fetch_raw(i) for i in sorted({i for found in ids.values() for i in found})}
+    packages = {}
+    for name in sorted(set(package_names or [])):
+        records = client.package_raw(name)
+        packages[name] = sorted(r["id"] for r in records)
+        raw.update({r["id"]: r for r in records})
     payload = {
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "source": "https://api.osv.dev",
         "queries": {f"{name}@{version}": found for (name, version), found in sorted(ids.items())},
-        "advisories": raw,
+        "packages": packages,
+        "advisories": dict(sorted(raw.items())),
     }
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_text(json.dumps(payload, indent=1, sort_keys=True), encoding="utf-8")

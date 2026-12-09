@@ -154,3 +154,13 @@ def test_no_fix_available_recorded(repo):
     reach = {"a": Reachability("vulnerable_call", True, True)}
     fix = run_fix(repo, scan_of(finding("a", None, None, latest="1.0.0")), reach, AlwaysPolicy("bump_latest"), FakeSandbox({}))
     assert fix.decisions[0].note == "no fix available"
+
+
+def test_vuln_removed_checks_every_known_advisory_on_the_package(repo):
+    newer = Advisory("GHSA-newer", (), "s", "HIGH", ({"type": "SEMVER", "events": [{"introduced": "1.2.0"}, {"fixed": "1.3.0"}]},), ())
+    f = finding("a")
+    f = Finding(f.dep, f.advisories, f.info, [], "1.2.0", "1.2.0", True, package_advisories=(adv("1.2.0"), newer))
+    sandbox = FakeSandbox({("a", "bump_min_same_major"): "ok"})
+    fix = run_fix(repo, scan_of(f), {"a": Reachability("vulnerable_call", True, True)}, RulePolicy(), sandbox)
+    assert fix.vuln_removed == {"a": False}
+    shutil.rmtree(fix.patch_dir.parent, ignore_errors=True)
