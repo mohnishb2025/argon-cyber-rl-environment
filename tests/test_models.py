@@ -30,3 +30,11 @@ def test_fake_transport_unknown_route_raises():
     t = FakeTransport({})
     with pytest.raises(KeyError):
         t.get_json("https://x/missing")
+
+
+def test_fake_transport_serves_list_routes_in_order():
+    t = FakeTransport({("POST", "https://x/b"): [{"page": 1}, {"page": 2}]})
+    assert t.post_json("https://x/b", {}) == {"page": 1}
+    assert t.post_json("https://x/b", {}) == {"page": 2}
+    with pytest.raises(KeyError):
+        t.post_json("https://x/b", {})

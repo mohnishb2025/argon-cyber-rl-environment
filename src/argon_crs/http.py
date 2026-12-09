@@ -37,16 +37,27 @@ class UrllibTransport:
 
 
 class FakeTransport:
-    """Serves recorded responses keyed by (method, url). Unknown routes raise KeyError."""
+    """Serves recorded responses keyed by (method, url). Unknown routes raise KeyError.
 
-    def __init__(self, routes: dict[tuple[str, str], dict]) -> None:
-        self.routes = routes
+    A route whose value is a list serves its items in order, one per call.
+    """
+
+    def __init__(self, routes: dict[tuple[str, str], dict | list[dict]]) -> None:
+        self.routes = {key: (list(value) if isinstance(value, list) else value) for key, value in routes.items()}
         self.calls: list[tuple[str, str, dict | None]] = []
+
+    def _serve(self, key: tuple[str, str]) -> dict:
+        value = self.routes[key]
+        if isinstance(value, list):
+            if not value:
+                raise KeyError(f"no more recorded responses for {key}")
+            return value.pop(0)
+        return value
 
     def get_json(self, url: str) -> dict:
         self.calls.append(("GET", url, None))
-        return self.routes[("GET", url)]
+        return self._serve(("GET", url))
 
     def post_json(self, url: str, body: dict) -> dict:
         self.calls.append(("POST", url, body))
-        return self.routes[("POST", url)]
+        return self._serve(("POST", url))
