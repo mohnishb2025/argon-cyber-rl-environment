@@ -14,6 +14,7 @@ Install scripts are skipped, so packages that need a native build cannot be veri
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -57,7 +58,7 @@ class RunResult:
     install_log_tail: str
     test_log_tail: str
     lock_changed: int
-    status: str  # ok | install_failed | tests_failed | timed_out | cannot_verify
+    status: str  # ok | install_failed | tests_failed | timed_out | cannot_verify | manifest_changed
 
 
 def has_usable_test_script(repo: Path) -> bool:
@@ -87,6 +88,32 @@ def _tail(*parts: str | bytes | None) -> str:
     return text[-LOG_TAIL:]
 
 
+MANIFEST_FILES = ("package.json", "package-lock.json")
+# Never copied into the sandbox: version control, installed packages, and npm config files that
+# can point npm at other executables or registries during the networked install step.
+COPY_IGNORE = (".git", "node_modules", ".npmrc", ".yarnrc", ".yarnrc.yml")
+
+
+def copy_repo(repo: Path, dest: Path) -> None:
+    """Copy the repository without following or copying symbolic links (a link could expose host files)."""
+
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        skipped = {n for n in names if n in COPY_IGNORE}
+        return skipped | {n for n in names if os.path.islink(os.path.join(directory, n))}
+
+    shutil.copytree(repo, dest, ignore=ignore)
+    if os.name == "posix":  # the container runs as uid 65534, which must be able to write the copy
+        for root, dirs, files in os.walk(dest):
+            for name in dirs + files:
+                path = os.path.join(root, name)
+                os.chmod(path, os.stat(path).st_mode | 0o777 if name in dirs else os.stat(path).st_mode | 0o666)
+        os.chmod(dest, os.stat(dest).st_mode | 0o777)
+
+
+def _snapshot(copy: Path) -> dict[str, bytes]:
+    return {name: (copy / name).read_bytes() for name in MANIFEST_FILES if (copy / name).exists()}
+
+
 def remove_copy(path: Path) -> None:
     """Delete a copy made by `verify`, including its temporary parent folder."""
     path = Path(path)
@@ -114,6 +141,8 @@ class DockerSandbox:
             "--pids-limit", str(c.pids_limit),
             "-e", "HOME=/tmp",
             "-e", "CI=true",
+            "-e", "npm_config_userconfig=/dev/null",
+            "-e", "npm_config_globalconfig=/dev/null",
             "--mount", f"type=bind,src={Path(workdir).resolve()},dst=/workspace",
             "--workdir", "/workspace",
         ]
@@ -146,7 +175,7 @@ class DockerSandbox:
         """Copy `repo`, apply the candidate(s) (None = baseline), install, test. Caller removes the copy."""
         started = time.monotonic()
         copy = Path(tempfile.mkdtemp(prefix="argon-")) / "repo"
-        shutil.copytree(repo, copy, ignore=shutil.ignore_patterns(".git", "node_modules"))
+        copy_repo(repo, copy)
         for c in candidate if isinstance(candidate, list) else ([candidate] if candidate else []):
             apply(c, copy)
 
@@ -171,11 +200,17 @@ class DockerSandbox:
             changed = lock_changed(parse_lockfile(repo), parse_lockfile(copy))
         except LockfileError:
             changed = 0
+        installed = _snapshot(copy)  # what the install step produced; this is what a PR would ship
         test_exit, test_log, test_to = self._phase(
             self.test_command(copy, f"argon-test-{tag}"), f"argon-test-{tag}", self.config.test_timeout
         )
         status = "ok" if test_exit == 0 else ("timed_out" if test_to else "tests_failed")
+        if _snapshot(copy) != installed:
+            for name, data in installed.items():
+                (copy / name).write_bytes(data)
+            status = "manifest_changed"
+            test_log = _tail(test_log, "\npackage.json or package-lock.json changed during the tests; result rejected")
         return result(
-            install_ok=True, tests_ok=test_exit == 0, install_exit=0, test_exit=test_exit, timed_out=test_to,
+            install_ok=True, tests_ok=status == "ok", install_exit=0, test_exit=test_exit, timed_out=test_to,
             install_log_tail=install_log, test_log_tail=test_log, lock_changed=changed, status=status,
         ), copy

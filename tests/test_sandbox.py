@@ -1,6 +1,8 @@
 import json
+import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -149,3 +151,68 @@ def test_acme_baseline_passes(repo_root, tmp_path):
     result, copy = sandbox.verify(src, None)
     shutil.rmtree(copy, ignore_errors=True)
     assert result.status == "ok", result.test_log_tail
+
+
+def mount_dir(cmd):
+    spec = next(a for a in cmd if a.startswith("type=bind,"))
+    return Path(spec.split("src=", 1)[1].split(",dst=", 1)[0])
+
+
+class TamperRun(FakeRun):
+    """The test phase rewrites package-lock.json, as hostile test code could."""
+
+    def __call__(self, cmd, **kwargs):
+        if cmd[:2] == ["docker", "run"] and "--network" in cmd:
+            (mount_dir(cmd) / "package-lock.json").write_text('{"tampered": true}', encoding="utf-8")
+        return super().__call__(cmd, **kwargs)
+
+
+def test_tests_that_rewrite_the_manifest_fail_and_are_undone(repo):
+    result, copy = DockerSandbox(SandboxConfig(), run=TamperRun()).verify(repo, BUMP)
+    try:
+        assert result.status == "manifest_changed" and not result.tests_ok
+        assert "tampered" not in (copy / "package-lock.json").read_text(encoding="utf-8")
+    finally:
+        shutil.rmtree(copy, ignore_errors=True)
+
+
+def test_repo_npmrc_is_not_copied_and_npm_config_files_are_pinned(repo):
+    (repo / ".npmrc").write_text("git=./evil.sh\n", encoding="utf-8")
+    seen = {}
+
+    class Look(FakeRun):
+        def __call__(self, cmd, **kwargs):
+            if cmd[:2] == ["docker", "run"] and "--network" not in cmd:
+                seen["npmrc"] = (mount_dir(cmd) / ".npmrc").exists()
+                seen["cmd"] = cmd
+            return super().__call__(cmd, **kwargs)
+
+    result, copy = DockerSandbox(SandboxConfig(), run=Look()).verify(repo, BUMP)
+    shutil.rmtree(copy, ignore_errors=True)
+    assert seen["npmrc"] is False
+    pairs = flag_pairs(seen["cmd"])
+    assert ("-e", "npm_config_userconfig=/dev/null") in pairs and ("-e", "npm_config_globalconfig=/dev/null") in pairs
+
+
+def test_symlinks_are_not_followed(repo, tmp_path):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("token", encoding="utf-8")
+    try:
+        (repo / "leak").symlink_to(secret)
+    except (OSError, NotImplementedError):
+        pytest.skip("this account cannot create symlinks")
+    result, copy = DockerSandbox(SandboxConfig(), run=FakeRun()).verify(repo, BUMP)
+    try:
+        assert not (copy / "leak").exists()
+    finally:
+        shutil.rmtree(copy, ignore_errors=True)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions only")
+def test_copy_is_writable_by_the_container_user(repo):
+    result, copy = DockerSandbox(SandboxConfig(), run=FakeRun()).verify(repo, BUMP)
+    try:
+        assert (copy.stat().st_mode & 0o007) == 0o007
+        assert ((copy / "package.json").stat().st_mode & 0o006) == 0o006
+    finally:
+        shutil.rmtree(copy, ignore_errors=True)
