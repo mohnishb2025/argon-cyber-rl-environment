@@ -1,111 +1,89 @@
-# Argon CRS
+# argon-crs
 
-A hackathon prototype from October 2026. It walks one known-vulnerable dependency through a fixed remediation flow: flag it, check whether the code imports it, apply the upgrade, run the unit tests, and open a pull request. The repository also holds a small benchmark that compares four language models on JavaScript security questions.
+A command-line agent that finds vulnerable npm dependencies in a Node.js repository and proposes a fix it has tested.
 
-This is a demo, not a general-purpose scanner. Most of the pipeline is hardcoded to the sample service in this repository. The section [What is hardcoded](#what-is-hardcoded) lists exactly what.
+1. It reads `package-lock.json` and looks up every installed package version in [OSV.dev](https://osv.dev). Advisory IDs, severities and fixed versions come from that data.
+2. It parses the repository's JavaScript and TypeScript with `@babel/parser` to find where each vulnerable package is imported, and whether a function named in an advisory is called.
+3. It builds candidate fixes: upgrade to the lowest fixed version in the same major, the lowest fixed version in any major, or the latest version; remove a dependency nothing imports; or suppress an alert whose vulnerable code is not used.
+4. It tests candidates in a locked-down Docker container (install with scripts disabled, then the repository's own `npm test` with no network), in the order a learned policy ranks them, and keeps the first one that passes.
+5. It writes a report with the evidence, a verified `package.json` and `package-lock.json`, and a pull-request description. It opens a pull request only when asked, after the combined change passes the tests, and after you type the folder name to confirm.
 
-## What the demo does
+Every decision is made by code. No language model is called.
 
-`crs-agent-backend/agent-server.js` is an Express server. A scan (`POST /api/run-scan`) runs four steps in order, inside one request handler:
+This project was rebuilt in December 2026 from a hackathon prototype (October 2026). The prototype is kept at the local tag `hackathon-2026-10`; its server, dashboard and fixed-reward score table are gone.
 
-1. **Scout.** Reads `package.json` and the `.js` files of the target folder. It reports two advisories, both written into the code:
-   - `js-yaml@3.13.0`: code injection through `yaml.load()` ([GHSA-8j8c-7jfh-h6hx](https://github.com/advisories/GHSA-8j8c-7jfh-h6hx), fixed in 3.13.1)
-   - `lodash@4.17.15`: prototype pollution ([CVE-2020-8203](https://github.com/advisories/GHSA-p6mc-m468-83gw), fixed in 4.17.19)
-2. **Triage.** Searches each source line for `require('js-yaml')`, `yaml.load(` and `require('lodash')`. In the sample service, `js-yaml` is imported and called in `checkout.js`; `lodash` is declared but never imported, so its alert is treated as noise.
-3. **Surgeon.** Rewrites `package.json` to set `js-yaml` to `^4.1.0`. In version 4, `yaml.load()` is safe by default, so `checkout.js` needs no code change.
-4. **Verifier.** Runs `npm install` and `npm test` in the target folder with the patched `package.json`, records whether the tests pass, then restores the original file.
+## Status
 
-After a scan, the server can also:
-
-- open a pull request with the patched `package.json` through the `gh` CLI (`POST /api/create-pr`);
-- ask Gemini or OpenAI for a short written summary of the result, if an API key is set;
-- email a report through Gmail SMTP or FormSubmit (`POST /api/send-report-email`);
-- repeat the scan every 15 minutes while the server is running.
-
-`public-dashboard.html` is served at `/`. It shows the target files, the four steps, the diff, the test output and the score table.
-
-### The score table
-
-Each scan updates a small table in `rl-memory.json`. For every pattern it stores a value `Q` and moves it toward the latest reward:
-
-```text
-Q <- Q + 0.25 * (reward - Q)
-```
-
-The reward is `+1.0` if the tests pass after the upgrade and `-1.0` if they fail, plus `+0.5` when `lodash` is found unimported. This is a running average of fixed rewards. The table never chooses between actions, so it is not a trained policy. The "confidence" figure on the dashboard depends only on how many scans have run.
-
-## What is hardcoded
-
-- **The two advisories.** `npm audit --json` is run, but its output is not used. The scan queries no advisory feed (CISA KEV, GitHub Advisory Database or NVD).
-- **The reachability check.** It is a string match on three patterns, not a parse of the syntax tree.
-- **The patch.** It is always `js-yaml` to `^4.1.0`.
-- **Four extra rows in the score table** about `vercel/next.js`. They come from the one-off scan described below and receive the same fixed rewards on every run.
-
-The four "agents" are four blocks of ordinary code. A language model is used only for the optional summary text.
-
-## Model benchmark
-
-`eval-benchmark.js` and `eval-gemini-argon.js` ask four models six hand-written questions (taint analysis, semver breakage, prototype-chain behaviour and similar) and score each JSON answer against a fixed answer key, 36 checks in total. One run, on 2026-10-26, is recorded in `eval-results.json`:
-
-| Model | Checks passed |
+| Part | State |
 | --- | --- |
-| `gpt-4o-mini` | 19 / 36 |
-| `gemini-3.8-flash` | 32 / 36 |
-| `gemini-4-argon` | 33 / 36 |
-| `gpt-6-astra` | 36 / 36 |
+| Scanner, reachability, candidate actions, report | Working, tested (`argon scan`, `argon fix`) |
+| Docker sandbox | Written and unit-tested; end-to-end Docker runs not yet done on this machine |
+| Corpus | 150 generated repositories, 278 decisions, frozen advisory snapshot (2026-12-09) |
+| Learned policy and baselines | Written and tested on small fixtures |
+| Held-out evaluation | **Not run yet.** It needs the outcome table, which needs Docker. No results are claimed until [docs/evaluation.md](docs/evaluation.md) exists. |
 
-Six questions and a single run are too few to rank the models. Read the table as a record of one run.
+## Quick start
 
-## One-off scan of vercel/next.js
+Requirements: Python 3.12+, Node.js 22+, Docker (for `argon fix`).
 
-`scan-turbopack.js` reads dependency manifests from a local checkout of `vercel/next.js` (expected at `../../oss-targets/vercel-turbopack`, not included here) and looks the versions up in the [OSV.dev](https://osv.dev) API. It marks a package as reachable when its name appears in the source tree, when it is a production dependency of `packages/next`, or when it is on a short list of bundled packages.
+```bash
+python -m venv .venv && .venv/Scripts/pip install -e ".[dev]"     # .venv/bin/pip on Linux/macOS
+(cd tools/reach && npm install --ignore-scripts)
 
-The saved output, `turbopack-scan-results.json`, records 523 dependencies checked and 49 with advisories, 13 of them marked reachable. Those labels come from name matching and were not reviewed by hand.
+argon scan path/to/repo --reach          # advisories, fix versions, where each package is used
+argon fix path/to/repo --out results/r   # test candidate fixes in Docker; write report and patch
+```
 
-`patch-and-verify-turbopack.js` writes version bumps for some of them into `turbopack-security-fix.patch`. Nothing was submitted to the upstream project; the only pull request is on a personal fork.
-
-## Repository layout
+`argon scan` on the sample service in this repository (live data, 2026-12-09):
 
 ```text
-acme-checkout-service/        Sample service the demo scans
-  package.json                Pins js-yaml@3.13.0 and lodash@4.17.15 on purpose
-  checkout.js                 Calls yaml.load() on its input
-  test.js                     Two test cases, run by `npm test`
-crs-agent-backend/
-  agent-server.js             Express server: scan, score table, pull requests, email, schedule
-  public-dashboard.html       Dashboard served at /
-  rl-memory.json              Score table and the last 20 scans
-  eval-benchmark.js           Model benchmark (OpenAI models)
-  eval-gemini-argon.js        Model benchmark (Gemini models)
-  eval-results.json           Recorded benchmark run
-  scan-turbopack.js           One-off scan of a vercel/next.js checkout
-  patch-and-verify-turbopack.js
-  turbopack-scan-results.json
-Dockerfile                    Container image for the server
+js-yaml@3.13.0 (direct, prod): 6 advisories, max HIGH
+  ...
+  fix in same major: 3.15.2 | lowest fix: 3.15.2 | latest 5.6.0 (fixes)
+  reachability: vulnerable_call (checkout.js:5 load)
+lodash@4.17.15 (direct, prod): 5 advisories, max HIGH
+  ...
+  fix in same major: 4.18.1 | lowest fix: 4.18.1 | latest 4.18.1 (fixes)
+  reachability: not_imported
 ```
 
-On `main`, `acme-checkout-service/package.json` stays on the vulnerable versions so the demo can be repeated.
+## How each part works
 
-## Run it locally
+**Advisories** (`src/argon_crs/advisories.py`, `fixes.py`, `registry.py`, `kev.py`). OSV `querybatch` for every package and version in the lockfile, then the full record for each advisory. A version counts as fixed when it is outside every affected range of every advisory on that package; prerelease and deprecated versions are skipped. Severity is the GitHub Advisory level when OSV has it (CVSS vectors are not scored). An advisory is flagged when one of its CVE aliases is in the CISA Known Exploited Vulnerabilities catalog. Snapshot mode reads frozen copies of all three sources from a folder, so results can be reproduced.
 
-Requires Node.js 20 or later. Pull requests also need the `gh` CLI, signed in.
+**Reachability** (`tools/reach/reach.mjs`, `src/argon_crs/reachability.py`). Finds `require`, `import`, dynamic `import()`, destructuring and aliases, and calls or member references through those bindings. OSV npm records do not say which function is vulnerable, so `data/vulnerable_symbols.json` lists, for 65 advisories, the functions their text names (each entry has its source and a note). The result for a package is `not_imported`, `imported`, or `vulnerable_call`. Without a curated entry for every advisory on a package, the result is import-level only. Bindings are tracked per file without scope analysis; re-exports through other files and calls inside other packages are not followed. If any file fails to parse, removal and suppression are not offered.
+
+**Sandbox** (`src/argon_crs/sandbox.py`, `sandbox/Dockerfile`). Each candidate runs on a fresh copy of the repository in two containers from `node:22-slim` pinned by digest. Install: `npm install --package-lock-only --ignore-scripts`, then `npm ci --ignore-scripts`, so no package or repository code runs. Test: `--network none`, read-only root filesystem, `--cap-drop ALL`, `no-new-privileges`, user 65534, CPU, memory, process and time limits. Packages that need install scripts (native addons) cannot be verified.
+
+**Policy** (`src/argon_crs/policy/`, `features.py`, `env.py`). Choosing which action to test first is a one-step decision, so it is treated as a contextual bandit, not reinforcement learning. Features known before any test runs: maximum severity, number of advisories, reachability level, call sites, dev or prod, and per action the size of the version jump, whether the target is ESM-only, and whether its `engines.node` excludes the sandbox's Node 22.24.0. The learner is LinUCB with one linear model per action. Reward: -1 if install or tests fail; +1 for a fix that removes the advisories, minus 0.1 for a minor or 0.3 for a major upgrade and 0.01 per changed lockfile package; +1 for removing an unused dependency; +0.3 for suppressing an alert that is truly unreachable and -1 for suppressing one that is reachable. Baselines: random, always the lowest fixed version, always latest, and a hand-written rule (remove or suppress unused packages, else the smallest upgrade).
+
+**Corpus** (`corpus/`). 150 small repositories generated from 32 hand-written scenarios that use real packages at real vulnerable versions (for example `js-yaml@3.13.0`, `marked@2.0.0`, `minimatch@3.0.4`). Each package is called through a vulnerable function, used only through safe functions, used through an API a later major removed, or declared and never imported. Splits: 84 training repositories, 36 held-out repositories with the same packages, and 30 held-out repositories whose 11 packages never appear in training. Whether an upgrade breaks a repository is measured by running its tests, never assumed. The repositories are synthetic; see [corpus/README.md](corpus/README.md).
+
+On this corpus the reachability analysis matched ground truth on all 278 decisions (precision and recall 1.0 for both `imported` and `vulnerable_call`, `results/reachability.json`). That only shows it handles the five import styles the generator writes; real code will be harder.
+
+## Limitations
+
+- Direct dependencies only. Vulnerable transitive dependencies are reported, not fixed.
+- No code changes: a fix that needs an API migration is out of scope; such upgrades fail the tests and are not kept.
+- Reachability is syntactic and per file, and function-level only where `data/vulnerable_symbols.json` has entries.
+- The policy is trained and evaluated on synthetic repositories.
+- Opening a pull request pushes a branch with `git push` and calls `gh pr create` in the target repository.
+
+## Layout
+
+```text
+src/argon_crs/        scanner, reachability wrapper, actions, sandbox, pipeline, report, policies, env, evaluation, CLI
+tools/reach/          Node helper that parses JS/TS with @babel/parser
+sandbox/Dockerfile    test container image
+corpus/               scenarios, generated repositories, ground truth, splits
+data/                 curated vulnerable functions, frozen OSV/npm/KEV snapshot
+acme-checkout-service/  small sample service used in tests (pins js-yaml 3.13.0 and lodash 4.17.15 on purpose)
+docs/design.md        design and decisions
+```
+
+## Development
 
 ```bash
-cd crs-agent-backend
-cp .env.example .env    # optional: add OPENAI_API_KEY or GEMINI_API_KEY for the summary text
-npm install
-npm start
+.venv/Scripts/python -m pytest -q        # Python tests; Docker tests skip when Docker is not running
+(cd tools/reach && npm test)             # parser helper tests
 ```
-
-Open <http://localhost:4000>. To trigger a scan from a second terminal:
-
-```bash
-npm run scan
-```
-
-## Known issues
-
-- **Wrong advisory ID.** The code, the dashboard and the titles of the pull requests it opened call the `js-yaml` flaw `CVE-2019-10766`. That ID belongs to an unrelated product. The correct advisory is GHSA-8j8c-7jfh-h6hx, which has no CVE.
-- **No authentication.** Every endpoint is open, including the ones that save API keys to `.env`, run `npm` in a folder named in the request, open pull requests and send email. Run it on your own machine only, and do not expose it to the internet.
-- **No real sandbox.** The patch is tested in place in the target folder and then reverted.
-- **Duplicate pull requests.** The demo opened the same pull request many times against this repository.
