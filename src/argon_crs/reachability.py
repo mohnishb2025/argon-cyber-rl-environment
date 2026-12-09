@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -40,6 +41,7 @@ class Reachability:
     calls: list[dict] = field(default_factory=list)
     vulnerable_calls: list[dict] = field(default_factory=list)
     parse_errors: list[dict] = field(default_factory=list)
+    unresolved: bool = False  # some use could not be tied to a named function (so it may reach anything)
 
     @property
     def call_sites(self) -> int:
@@ -80,28 +82,57 @@ def run_helper(repo: Path, packages: list[str]) -> dict:
     return json.loads(completed.stdout)
 
 
-def _level_for(data: dict, finding: Finding, symbols: dict[str, dict], complete: bool, errors: list[dict]) -> Reachability:
+def manifest_key(finding: Finding) -> str:
+    """The name the code imports: the package.json key, which differs from the package for npm aliases."""
+    return finding.dep.lock_path.rsplit("node_modules/", 1)[-1]
+
+
+def _script_uses(repo: Path, key: str) -> list[dict]:
+    """package.json scripts that mention the package (CLI tools are used without any import)."""
+    try:
+        scripts = json.loads((Path(repo) / "package.json").read_text(encoding="utf-8-sig")).get("scripts") or {}
+    except (OSError, json.JSONDecodeError):
+        return []
+    pattern = re.compile(rf"(?<![\w@/.-]){re.escape(key)}(?![\w-])")
+    return [
+        {"file": "package.json", "line": 0, "kind": "script", "specifier": f"scripts.{name}", "local": None}
+        for name, command in sorted(scripts.items())
+        if isinstance(command, str) and pattern.search(command)
+    ]
+
+
+def _level_for(data: dict, finding: Finding, symbols: dict[str, dict], complete: bool, errors: list[dict],
+               scripts: list[dict]) -> Reachability:
     entries = [symbols.get(a.id) for a in finding.advisories]
     has_symbol_data = bool(entries) and all(e is not None and e.get("package") == finding.dep.name for e in entries)
     vulnerable_names = {fn for e in entries if e is not None for fn in e.get("functions", [])}
-    vulnerable_calls = [c for c in data["calls"] if c["member"] in vulnerable_names]
-    if not data["imports"]:
+    calls = data["calls"]
+    vulnerable_calls = [c for c in calls if c["member"] in vulnerable_names or c.get("via") in vulnerable_names]
+    imports = data["imports"] + scripts
+    unresolved = bool(scripts) or any(
+        c["member"] == "<computed>" or (c["member"] == "default" and "default" not in vulnerable_names) for c in calls
+    )
+    if not imports:
         level: Level = "not_imported"
     elif vulnerable_calls:
         level = "vulnerable_call"
     else:
         level = "imported"
-    return Reachability(level, has_symbol_data, complete, data["imports"], data["calls"], vulnerable_calls, errors)
+    return Reachability(level, has_symbol_data, complete, imports, calls, vulnerable_calls, errors, unresolved)
 
 
 def analyze(repo: Path, findings: list[Finding], symbols: dict[str, dict]) -> dict[str, Reachability]:
     if not findings:
         return {}
-    packages = sorted({f.dep.name for f in findings})
-    out = run_helper(repo, packages)
+    keys = sorted({manifest_key(f) for f in findings})
+    out = run_helper(repo, keys)
     errors = out.get("parse_errors", [])
     complete = not errors
-    return {f.dep.name: _level_for(out["packages"][f.dep.name], f, symbols, complete, errors) for f in findings}
+    return {
+        f.dep.name: _level_for(out["packages"][manifest_key(f)], f, symbols, complete, errors,
+                               _script_uses(repo, manifest_key(f)))
+        for f in findings
+    }
 
 
 def reachability_to_json(r: Reachability) -> dict:
@@ -114,6 +145,7 @@ def reachability_to_json(r: Reachability) -> dict:
         "call_sites": r.call_sites,
         "distinct_members": r.distinct_members,
         "parse_errors": r.parse_errors,
+        "unresolved": r.unresolved,
     }
 
 
@@ -127,6 +159,8 @@ def describe_reachability(r: Reachability) -> str:
     text = f"reachability: {r.level}" + (f" ({detail})" if detail else "")
     if r.level == "imported" and not r.has_symbol_data:
         text += " [import-level only: no curated function list for every advisory]"
+    if r.unresolved:
+        text += " [some uses could not be tied to a named function]"
     if not r.complete:
         text += f" [incomplete: {len(r.parse_errors)} files failed to parse]"
     return text

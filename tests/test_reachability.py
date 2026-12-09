@@ -103,3 +103,52 @@ def test_missing_helper_raises(tmp_path, monkeypatch):
 def test_no_findings_skips_node(tmp_path, monkeypatch):
     monkeypatch.setenv("ARGON_REACH_DIR", str(tmp_path / "nowhere"))
     assert analyze(tmp_path, [], SYMBOLS) == {}
+
+
+@pytest.mark.node
+def test_method_on_named_export_is_vulnerable(tmp_path):
+    symbols = {"GHSA-m": {"package": "marked", "functions": ["parse"], "source": "https://x"}}
+    repo = make_repo(tmp_path, {"a.js": "const { marked } = require('marked');\nmodule.exports = (s) => marked.parse(s);\n"})
+    r = analyze(repo, [finding("marked", "2.0.0", ["GHSA-m"])], symbols)["marked"]
+    assert r.level == "vulnerable_call"
+
+
+@pytest.mark.node
+def test_default_destructure_is_whole_module(tmp_path):
+    repo = make_repo(tmp_path, {"a.mjs": "const { default: yaml } = await import('js-yaml');\nexport const f = (s) => yaml.load(s);\n"})
+    r = analyze(repo, [finding("js-yaml", "3.13.0", ["GHSA-8j8c-7jfh-h6hx"])], SYMBOLS)["js-yaml"]
+    assert r.level == "vulnerable_call"
+
+
+@pytest.mark.node
+def test_calling_module_itself_is_unresolved_when_not_curated(tmp_path):
+    repo = make_repo(tmp_path, {"a.js": "const _ = require('lodash');\nmodule.exports = (o) => _(o).pick(['a']).value();\n"})
+    r = analyze(repo, [finding("lodash", "4.17.15", ["GHSA-p6mc-m468-83gw"])], SYMBOLS)["lodash"]
+    assert r.level == "imported" and r.unresolved is True
+
+
+@pytest.mark.node
+def test_computed_member_is_unresolved(tmp_path):
+    repo = make_repo(tmp_path, {"a.js": "const _ = require('lodash');\nmodule.exports = (n, o) => _[n](o);\n"})
+    r = analyze(repo, [finding("lodash", "4.17.15", ["GHSA-p6mc-m468-83gw"])], SYMBOLS)["lodash"]
+    assert r.unresolved is True
+
+
+@pytest.mark.node
+def test_npm_alias_is_looked_up_under_its_manifest_key(tmp_path):
+    repo = make_repo(tmp_path, {"a.js": "const y = require('yaml-old');\nmodule.exports = (s) => y.load(s);\n"})
+    f = finding("js-yaml", "3.13.0", ["GHSA-8j8c-7jfh-h6hx"])
+    f = Finding(Dependency("js-yaml", "3.13.0", True, False, "node_modules/yaml-old"), f.advisories, None, [], None, None, False)
+    r = analyze(repo, [f], SYMBOLS)["js-yaml"]
+    assert r.level == "vulnerable_call"
+
+
+@pytest.mark.node
+def test_package_used_by_npm_scripts_counts_as_used(tmp_path):
+    repo = make_repo(tmp_path, {
+        "package.json": json.dumps({"scripts": {"test": "mocha --reporter dot", "lint": "eslint ."}}),
+        "a.js": "module.exports = 1;\n",
+    })
+    r = analyze(repo, [finding("mocha", "5.0.0", ["GHSA-mocha"])], SYMBOLS)["mocha"]
+    assert r.level == "imported" and r.unresolved is True
+    assert r.imports[0]["kind"] == "script" and r.imports[0]["file"] == "package.json"

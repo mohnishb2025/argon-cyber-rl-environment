@@ -6,7 +6,8 @@
 //
 // Limits, by design: bindings are tracked per file without scope analysis; computed module
 // names, re-exports through other local files, and calls made inside other packages are not
-// followed. A bare identifier passed as a value (`arr.map(load)`) is not counted; a member
+// followed. A computed member (`lib[name]()`) is recorded as "<computed>" so callers can treat
+// the use as unresolved. A bare identifier passed as a value (`arr.map(load)`) is not counted; a member
 // passed as a value (`arr.map(yaml.load)`) is counted as a "reference".
 
 import { readdirSync, readFileSync } from "node:fs";
@@ -14,7 +15,7 @@ import { extname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse } from "@babel/parser";
 
-const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "coverage"]);
+const SKIP_DIRS = new Set(["node_modules", ".git", "coverage"]);
 const EXTENSIONS = new Set([".js", ".cjs", ".mjs", ".jsx", ".ts", ".cts", ".mts", ".tsx"]);
 const SKIP_KEYS = new Set(["loc", "start", "end", "range", "extra", "leadingComments", "trailingComments", "innerComments"]);
 
@@ -106,7 +107,7 @@ function moduleRef(expr) {
   if (isMember(expr)) {
     const inner = moduleRef(expr.object);
     const name = propertyName(expr);
-    if (inner && inner.member === null && name) return { ...inner, member: name };
+    if (inner && inner.member === null && name) return name === "default" ? inner : { ...inner, member: name };
   }
   return null;
 }
@@ -157,7 +158,7 @@ export function analyzeSource(source, file, wanted) {
         const key = prop.computed ? stringValue(prop.key) : prop.key.name ?? stringValue(prop.key);
         const value = prop.value.type === "AssignmentPattern" ? prop.value.left : prop.value;
         if (key && value.type === "Identifier") {
-          bind(value.name, ref, key);
+          bind(value.name, ref, key === "default" ? null : key); // `default` is the whole module
           if (imports.get(mod.node).local === null) imports.get(mod.node).local = value.name;
         }
       }
@@ -181,7 +182,7 @@ export function analyzeSource(source, file, wanted) {
       for (const s of specifiers) {
         if (s.type === "ImportSpecifier") {
           const imported = s.imported.type === "Identifier" ? s.imported.name : s.imported.value;
-          bind(s.local.name, ref, imported);
+          bind(s.local.name, ref, imported === "default" ? null : imported);
         } else {
           bind(s.local.name, ref, null); // default or namespace: the whole module
         }
@@ -189,6 +190,11 @@ export function analyzeSource(source, file, wanted) {
           ensure(ref.name).imports.push({ file, line: node.loc.start.line, kind: "import", specifier: node.source.value, local: s.local.name });
         }
       }
+    } else if (node.type === "TSImportEqualsDeclaration" && node.importKind !== "type" &&
+               node.moduleReference.type === "TSExternalModuleReference") {
+      const spec = node.moduleReference.expression.value;
+      const ref = recordImport(node, spec, "require", node.id.name);
+      if (ref) bind(node.id.name, ref, null);
     } else if ((node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") && node.source && node.exportKind !== "type") {
       recordImport(node, node.source.value, "import", null);
     } else {
@@ -199,7 +205,12 @@ export function analyzeSource(source, file, wanted) {
 
   // Pass 2: calls and member references through those bindings.
   const callees = new Set();
-  const addUse = (pkg, node, member, kind) => ensure(pkg).calls.push({ file, line: node.loc.start.line, member, kind });
+  // member: the export (or method) used; via: the named export it was reached through, if any.
+  const addUse = (pkg, node, member, kind, via = null) => {
+    const use = { file, line: node.loc.start.line, member, kind };
+    if (via) use.via = via;
+    ensure(pkg).calls.push(use);
+  };
 
   walk(ast.program, (node) => {
     if (isCall(node)) {
@@ -211,21 +222,20 @@ export function analyzeSource(source, file, wanted) {
         const name = propertyName(callee);
         if (callee.object.type === "Identifier" && bindings.has(callee.object.name)) {
           const b = bindings.get(callee.object.name);
-          addUse(b.pkg, node, b.member ?? name ?? "default", "call");
+          addUse(b.pkg, node, name ?? "<computed>", "call", b.member);
           callees.add(callee);
         } else {
           const mod = moduleRef(callee.object);
           const ref = mod && packageOf(mod.spec);
-          if (ref && wanted.has(ref.name) && name) {
-            addUse(ref.name, node, mod.member ?? subpathMember(ref.subpath) ?? name, "call");
+          if (ref && wanted.has(ref.name)) {
+            addUse(ref.name, node, name ?? "<computed>", "call", mod.member ?? subpathMember(ref.subpath));
             callees.add(callee);
           }
         }
       }
     } else if (isMember(node) && !callees.has(node) && node.object.type === "Identifier" && bindings.has(node.object.name)) {
       const b = bindings.get(node.object.name);
-      const name = propertyName(node);
-      if (b.member === null && name) addUse(b.pkg, node, name, "reference");
+      addUse(b.pkg, node, propertyName(node) ?? "<computed>", "reference", b.member);
     }
   });
   return results;

@@ -155,3 +155,8 @@ def test_apply_preserves_line_endings(tmp_path, eol):
 def test_never_bumps_to_current_or_lower_version():
     cands = candidates(finding(None, None, latest="1.0.0", latest_is_fix=True), reach())
     assert cands == []
+
+
+def test_unresolved_use_masks_suppress():
+    r = Reachability("imported", True, True, unresolved=True)
+    assert "suppress" not in names(candidates(finding("1.2.0", "1.2.0"), r))

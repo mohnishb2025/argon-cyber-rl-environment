@@ -56,7 +56,7 @@ def candidates(f: Finding, r: Reachability) -> list[Candidate]:
         out.append(Candidate(action, f.dep.name, current, to, semver_distance(current, to), manifest_key=key))
     if r.complete and r.level == "not_imported":
         out.append(Candidate("remove_unused", f.dep.name, current, None, "none", manifest_key=key))
-    if r.complete and (r.level == "not_imported" or (r.level == "imported" and r.has_symbol_data)):
+    if r.complete and not r.unresolved and (r.level == "not_imported" or (r.level == "imported" and r.has_symbol_data)):
         out.append(Candidate("suppress", f.dep.name, current, None, "none", manifest_key=key))
     return out
 

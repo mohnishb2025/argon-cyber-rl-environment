@@ -107,11 +107,11 @@ test("type_only_import_ignored", () => {
   assert.deepEqual(out.packages["js-yaml"].imports, []);
 });
 
-test("node_modules_and_build_dirs_skipped", () => {
+test("node_modules_and_coverage_skipped", () => {
   const out = run(
     {
       "node_modules/x/index.js": "require('js-yaml').load(s);\n",
-      "dist/bundle.js": "require('js-yaml').load(s);\n",
+      "coverage/lcov-report/x.js": "require('js-yaml').load(s);\n",
       "src/a.js": "module.exports = 1;\n",
     },
     ["js-yaml"],
@@ -147,4 +147,39 @@ test("tsx_file", () => {
     ["lodash"],
   );
   assert.deepEqual(calls(out, "lodash"), [["a.tsx", 2, "template", "call"]]);
+});
+
+// Review fixes: record the method actually called, treat `default` as the whole module.
+const callsVia = (out, pkg) => out.packages[pkg].calls.map((c) => [c.member, c.via ?? null]);
+
+test("method_on_named_binding_records_method", () => {
+  const out = run({ "a.js": "const { marked } = require('marked');\nmarked.parse(s);\n" }, ["marked"]);
+  assert.deepEqual(callsVia(out, "marked"), [["parse", "marked"]]);
+});
+
+test("destructured_default_is_whole_module", () => {
+  const out = run({ "a.mjs": "const { default: yaml } = await import('js-yaml');\nyaml.load(s);\n" }, ["js-yaml"]);
+  assert.deepEqual(callsVia(out, "js-yaml"), [["load", null]]);
+});
+
+test("member_default_is_whole_module", () => {
+  const out = run({ "a.js": "const yaml = require('js-yaml').default;\nyaml.load(s);\n" }, ["js-yaml"]);
+  assert.deepEqual(callsVia(out, "js-yaml"), [["load", null]]);
+});
+
+test("computed_member_is_marked", () => {
+  const out = run({ "a.js": "const _ = require('lodash');\n_[name](o);\n" }, ["lodash"]);
+  assert.deepEqual(callsVia(out, "lodash"), [["<computed>", null]]);
+});
+
+test("ts_import_equals_require", () => {
+  const out = run({ "a.ts": "import yaml = require('js-yaml');\nyaml.load(s);\n" }, ["js-yaml"]);
+  assert.deepEqual(out.packages["js-yaml"].imports.map((i) => i.kind), ["require"]);
+  assert.deepEqual(callsVia(out, "js-yaml"), [["load", null]]);
+});
+
+test("build_and_dist_folders_are_scanned", () => {
+  const out = run({ "build/gen.js": "require('js-yaml').load(s);\n", "dist/x.js": "require('lodash');\n" }, ["js-yaml", "lodash"]);
+  assert.equal(out.packages["js-yaml"].imports.length, 1);
+  assert.equal(out.packages.lodash.imports.length, 1);
 });
